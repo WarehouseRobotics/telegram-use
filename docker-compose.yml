@@ -2,15 +2,20 @@ services:
   api:
     build:
       context: ./api
+      target: runtime
     image: telegram-client-api:latest
     container_name: telegram-client-api
+    # Optional: the API starts without credentials so /health can be exercised
+    # before .env is configured. Endpoints needing Telegram refuse to run when
+    # configuration is invalid (see app/config.py).
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DATA_DIR: /data
       TELEGRAM_SESSION_NAME: ${TELEGRAM_SESSION_NAME:-telegram}
     ports:
-      - "${API_PORT:-8000}:8000"
+      - "${API_PORT:-8108}:8000"
     volumes:
       - ./data:/data
     restart: unless-stopped
@@ -24,3 +29,16 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  # Offline automated test suite. Builds the `test` stage and runs pytest.
+  # Requires no .env and no live Telegram account. The service is gated behind
+  # the `test` profile, so the `--profile test` flag is required:
+  #   docker compose --profile test run --rm --build tests
+  tests:
+    build:
+      context: ./api
+      target: test
+    image: telegram-client-api:test
+    profiles:
+      - test
+    command: ["pytest"]

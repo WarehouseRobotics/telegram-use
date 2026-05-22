@@ -18,9 +18,14 @@ build the project from the current skeleton without guessing behavior.
 ## Repository Map
 
 - `api/`: FastAPI application and Docker image for Telegram client access.
-- `api/app/main.py`: current API entrypoint.
-- `api/app/config.py`: environment-derived settings.
-- `docker-compose.yml`: local Docker Compose service definition.
+- `api/app/main.py`: API entrypoint, app factory, and exception handlers.
+- `api/app/config.py`: environment-derived settings and safe validation.
+- `api/app/models.py`: typed response envelope, pagination, and OpenAPI models.
+- `api/app/errors.py`: structured error model, stable error codes, `ApiError`.
+- `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI.
+- `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
+- `docker-compose.yml`: local Docker Compose service definitions (`api`,
+  `tests`).
 - `skill/telegram-usage/`: installable agent skill and CLI wrapper.
 - `skill/telegram-usage/scripts/telegram-cli.sh`: host-side CLI wrapper.
 - `install-skill.sh`: host installer for linking the skill into a project or

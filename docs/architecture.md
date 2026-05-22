@@ -16,11 +16,20 @@ examples.
 
 ## Docker Runtime
 
-- The API is built from `api/Dockerfile`.
-- `docker-compose.yml` exposes container port `8000` on host port `8108`.
+- The API is built from a multi-stage `api/Dockerfile`:
+  - `base`: shared environment with `uv`, locked runtime dependencies, and the
+    unprivileged `appuser`.
+  - `test`: adds the `dev` dependency group and the test suite; default command
+    runs `pytest` offline.
+  - `runtime`: lean production image, runtime dependencies only.
+- `docker-compose.yml` exposes container port `8000` on host port `8108`. The
+  `api` service builds the `runtime` target; the `tests` service builds the
+  `test` target and is gated behind the `test` Compose profile.
 - The default API URL is `http://localhost:8108`.
 - `./data` is mounted into the container at `/data`.
-- The container runs as an unprivileged user.
+- Both the test and runtime stages run as an unprivileged user.
+- The `api` service loads `.env` optionally (`required: false`) so the service
+  and `/health` work before credentials are configured.
 - Health checks run against `http://127.0.0.1:8000/health` inside the container.
 
 Agents and developers should use:
@@ -51,9 +60,18 @@ The API reads configuration from environment variables:
 - `DATA_DIR`: container data directory, default `/data`.
 - `API_PORT`: host-side Compose port, default `8108`.
 
-The API should expose safe derived config only, for example credential presence
-and session mode. It must not expose hashes, session strings, authorization
+The API exposes safe derived config only — credential presence, session mode,
+and a validity flag. It must not expose hashes, session strings, authorization
 codes, or expanded `.env` contents.
+
+Configuration is loaded once at import time by `app.config.load_settings`,
+which accepts an explicit env mapping for testability. Validation is
+intentionally non-fatal: a malformed value (non-numeric `TELEGRAM_APP_ID`,
+partial credentials, a `TELEGRAM_SESSION_NAME` containing path separators) is
+recorded as a secret-free string in `Settings.errors` rather than crashing the
+process, so `/health` stays available. Endpoints that need Telegram
+credentials are responsible for refusing to run when the configuration is
+invalid.
 
 ## Telethon Client Lifecycle
 

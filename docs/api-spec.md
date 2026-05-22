@@ -27,7 +27,7 @@ Use a simple, consistent envelope:
 }
 ```
 
-For list endpoints, include pagination metadata:
+For list endpoints, include pagination metadata under `meta`:
 
 ```json
 {
@@ -37,7 +37,8 @@ For list endpoints, include pagination metadata:
   "meta": {
     "limit": 50,
     "offset": 0,
-    "has_more": false
+    "has_more": false,
+    "count": 0
   }
 }
 ```
@@ -59,6 +60,28 @@ Error messages must be safe to show to an agent. Do not include secrets,
 authorization codes, session strings, raw request headers, or unredacted
 Telegram exceptions when they contain sensitive values.
 
+The envelope models and helpers are implemented in `api/app/models.py`
+(`SuccessEnvelope[T]`, `PaginationMeta`, `ErrorEnvelope`, `ErrorDetail`, and the
+`success`/`paginated` builders). The exception handlers in `api/app/main.py`
+guarantee that every failure path — `ApiError`, request validation, HTTP
+404/405, and unhandled exceptions — yields the error envelope. Unhandled
+exceptions are logged server-side and returned as a generic `internal_error`
+with no traceback.
+
+## Error Codes
+
+The `error.code` field uses a stable enum (`api/app/errors.py`, `ErrorCode`).
+Values are part of the contract and must not change once published:
+
+- `not_found`, `validation_error`, `method_not_allowed`, `bad_request`
+- `config_invalid`, `credentials_missing`
+- `telegram_auth_required`, `telegram_unauthorized`, `telegram_flood_wait`,
+  `telegram_entity_not_found`, `telegram_permission_denied`, `telegram_error`
+- `internal_error`
+
+Raise `app.errors.ApiError` from request handling to return a structured error;
+the registered handler maps it to an `ErrorEnvelope` with the right status code.
+
 ## Core Endpoints
 
 - `GET /health`: process liveness and safe config summary.
@@ -67,15 +90,29 @@ Telegram exceptions when they contain sensitive values.
 - `POST /accounts/{account}/connect`: connect or reconnect the Telethon client.
 - `POST /accounts/{account}/disconnect`: disconnect the Telethon client.
 
-`/health` should remain safe before credentials are configured:
+`/health` returns the standard success envelope and remains safe and available
+before credentials are configured. The `data` payload (`HealthData`) carries
+only secret-free derived status:
 
 ```json
 {
-  "status": "ok",
-  "credentials_configured": true,
-  "session_mode": "file"
+  "ok": true,
+  "account": "default",
+  "data": {
+    "status": "ok",
+    "credentials_configured": true,
+    "session_mode": "file",
+    "config_valid": true,
+    "config_errors": [],
+    "api_version": "0.1.0"
+  },
+  "meta": {}
 }
 ```
+
+When configuration is invalid (for example a non-numeric `TELEGRAM_APP_ID`),
+`/health` still responds `200` with `config_valid: false` and a list of
+secret-free `config_errors`; the offending values are never echoed back.
 
 ## Chats and Groups
 
@@ -187,6 +224,8 @@ the trust boundary clear.
 
 ## OpenAPI
 
-FastAPI should expose `/docs` and `/openapi.json`. Endpoint summaries,
-descriptions, request models, response models, and error responses should be
-complete enough for an agent to discover behavior automatically.
+FastAPI exposes `/docs` and `/openapi.json`. Endpoint summaries, descriptions,
+request models, response models, and error responses should be complete enough
+for an agent to discover behavior automatically. Every route advertises the
+common error responses — `422`, `500`, and `503` — backed by the `ErrorEnvelope`
+model, so failure shapes are discoverable from the schema.

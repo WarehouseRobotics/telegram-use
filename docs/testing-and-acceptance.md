@@ -20,6 +20,20 @@ docker compose logs api
 docker compose down
 ```
 
+## Automated Tests
+
+The automated test suite runs fully offline (no live Telegram account, no
+network) inside a dedicated Docker image built from the `test` stage of
+`api/Dockerfile`. Run it through Compose:
+
+```sh
+docker compose --profile test run --rm --build tests
+```
+
+The `tests` service requires no `.env` file. It executes `pytest` against the
+config loader, the response/error envelope contract, `/health`, and the
+OpenAPI schema. A passing run is required to accept the API foundation slice.
+
 Dependency lock regeneration after `api/pyproject.toml` changes:
 
 ```sh
