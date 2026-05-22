@@ -11,8 +11,18 @@ This router exposes the read-first slice of the ``Chats and Groups`` and
 - ``GET /chats/{chat_ref}/messages/{message_id}/context`` — messages around a
   target message.
 - ``GET /chats/{chat_ref}/messages/{message_id}/link`` — a shareable link.
+- ``POST /chats/{chat_ref}/messages`` — send a new message.
+- ``POST /chats/{chat_ref}/messages/{message_id}/reply`` — reply to a message.
+- ``DELETE /chats/{chat_ref}/messages/{message_id}`` — delete a message.
+- ``POST /chats/{chat_ref}/messages/{message_id}/reactions`` — set a reaction.
+- ``DELETE /chats/{chat_ref}/messages/{message_id}/reactions`` — clear a
+  reaction.
 - ``POST /chats/{chat_ref}/read`` — mark a chat's messages as read.
 - ``GET /users/{user_ref}/common-chats`` — chats in common with a user.
+
+The write/reaction endpoints perform externally visible Telegram actions;
+their responses name the action and return stable ids so a CLI/skill can run
+a human confirmation flow.
 
 Every handler delegates Telegram connectivity and serialization to
 :class:`~app.telegram.TelegramClientManager`, supplied through the
@@ -26,14 +36,19 @@ handlers registered in :mod:`app.main`.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 
 from app.accounts import get_manager
 from app.models import (
     ChatSummary,
+    MessageDeletion,
     MessageLink,
     MessageSummary,
+    ReactionResult,
     ReadReceipt,
+    SendMessageRequest,
+    SentMessage,
+    SetReactionRequest,
     SuccessEnvelope,
     paginated,
     success,
@@ -269,6 +284,159 @@ async def get_message_link(
 ) -> dict[str, object]:
     link = await manager.message_link(chat_ref, message_id, account)
     return success(link, account=account)
+
+
+@router.post(
+    "/{chat_ref}/messages",
+    summary="Send a message to a chat",
+    description=(
+        "Sends a new message to a chat. This is an externally visible action: "
+        "the response names the action and returns the resolved chat id and "
+        "the new message id so a CLI/skill can confirm it with the user. The "
+        "outgoing text is sanitized before being sent. Requires an "
+        "authenticated session."
+    ),
+    response_model=SuccessEnvelope[SentMessage],
+    status_code=201,
+)
+async def send_message(
+    chat_ref: str,
+    body: SendMessageRequest = Body(
+        ..., description="The message text and optional send flags."
+    ),
+    account: str = Query(
+        default=DEFAULT_ACCOUNT, description="Account label to route through."
+    ),
+    manager: TelegramClientManager = Depends(get_manager),
+) -> dict[str, object]:
+    result = await manager.send_message(
+        chat_ref,
+        body.text,
+        account,
+        parse_mode=body.parse_mode,
+        silent=body.silent,
+    )
+    return success(result, account=account)
+
+
+@router.post(
+    "/{chat_ref}/messages/{message_id}/reply",
+    summary="Reply to a message in a chat",
+    description=(
+        "Sends a reply threaded under an existing message. This is an "
+        "externally visible action: the response names the action and returns "
+        "the resolved chat id, the new message id, and the id of the message "
+        "replied to so a CLI/skill can confirm it with the user. Requires an "
+        "authenticated session."
+    ),
+    response_model=SuccessEnvelope[SentMessage],
+    status_code=201,
+)
+async def reply_to_message(
+    chat_ref: str,
+    message_id: int,
+    body: SendMessageRequest = Body(
+        ..., description="The reply text and optional send flags."
+    ),
+    account: str = Query(
+        default=DEFAULT_ACCOUNT, description="Account label to route through."
+    ),
+    manager: TelegramClientManager = Depends(get_manager),
+) -> dict[str, object]:
+    result = await manager.send_message(
+        chat_ref,
+        body.text,
+        account,
+        parse_mode=body.parse_mode,
+        silent=body.silent,
+        reply_to=message_id,
+    )
+    return success(result, account=account)
+
+
+@router.delete(
+    "/{chat_ref}/messages/{message_id}",
+    summary="Delete a message",
+    description=(
+        "Deletes a message from a chat. This is a destructive, externally "
+        "visible action: by default the message is removed for everyone. The "
+        "response names the action and returns the resolved chat id and the "
+        "deleted message id so a CLI/skill can confirm it with the user. "
+        "Requires an authenticated session."
+    ),
+    response_model=SuccessEnvelope[MessageDeletion],
+)
+async def delete_message(
+    chat_ref: str,
+    message_id: int,
+    account: str = Query(
+        default=DEFAULT_ACCOUNT, description="Account label to route through."
+    ),
+    revoke: bool = Query(
+        default=True,
+        description=(
+            "Delete the message for everyone when true; delete only the "
+            "account's own copy when false."
+        ),
+    ),
+    manager: TelegramClientManager = Depends(get_manager),
+) -> dict[str, object]:
+    result = await manager.delete_message(
+        chat_ref, message_id, account, revoke=revoke
+    )
+    return success(result, account=account)
+
+
+@router.post(
+    "/{chat_ref}/messages/{message_id}/reactions",
+    summary="Set a reaction on a message",
+    description=(
+        "Sets a single emoji reaction on a message, replacing any reaction the "
+        "account previously placed. This is an externally visible action: the "
+        "response names the action and returns the resolved chat id and "
+        "message id so a CLI/skill can confirm it. Requires an authenticated "
+        "session."
+    ),
+    response_model=SuccessEnvelope[ReactionResult],
+)
+async def set_reaction(
+    chat_ref: str,
+    message_id: int,
+    body: SetReactionRequest = Body(
+        ..., description="The emoji reaction to apply."
+    ),
+    account: str = Query(
+        default=DEFAULT_ACCOUNT, description="Account label to route through."
+    ),
+    manager: TelegramClientManager = Depends(get_manager),
+) -> dict[str, object]:
+    result = await manager.set_reaction(
+        chat_ref, message_id, body.emoji, account, big=body.big
+    )
+    return success(result, account=account)
+
+
+@router.delete(
+    "/{chat_ref}/messages/{message_id}/reactions",
+    summary="Clear the account's reaction on a message",
+    description=(
+        "Removes any reaction the account placed on a message. This is an "
+        "externally visible action: the response names the action and returns "
+        "the resolved chat id and message id so a CLI/skill can confirm it. "
+        "Requires an authenticated session."
+    ),
+    response_model=SuccessEnvelope[ReactionResult],
+)
+async def clear_reaction(
+    chat_ref: str,
+    message_id: int,
+    account: str = Query(
+        default=DEFAULT_ACCOUNT, description="Account label to route through."
+    ),
+    manager: TelegramClientManager = Depends(get_manager),
+) -> dict[str, object]:
+    result = await manager.clear_reaction(chat_ref, message_id, account)
+    return success(result, account=account)
 
 
 @router.post(

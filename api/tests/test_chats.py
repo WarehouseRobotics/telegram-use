@@ -21,6 +21,7 @@ from tests.conftest import (
     FakeDialog,
     FakeMessage,
     FakeMessageEmpty,
+    FakeSentMessage,
     FakeTelethonClient,
     FakeUser,
     VALID_ENV,
@@ -37,8 +38,10 @@ def _client_with_manager(manager: TelegramClientManager) -> TestClient:
 def _manager(settings_env=None, **client_kwargs) -> TelegramClientManager:
     """Build a manager whose factory yields a scripted fake client.
 
-    ``common_chats_request`` is overridden with a sentinel factory so the
-    common-chats path never needs a real Telethon request object.
+    ``common_chats_request`` and ``reaction_request`` are overridden with
+    sentinel factories so the common-chats and reaction paths never need a real
+    Telethon request object. The reaction sentinel carries a ``kind`` marker so
+    the fake client can dispatch it as a reaction request.
     """
     env = dict(VALID_ENV) if settings_env is None else dict(settings_env)
     settings = load_settings(env=env)
@@ -50,10 +53,22 @@ def _manager(settings_env=None, **client_kwargs) -> TelegramClientManager:
         # A plain sentinel; the fake client only records that it was called.
         return {"user": user, "limit": limit}
 
+    def reaction_request(peer, message_id, emoji, big):
+        # A sentinel carrying a ``kind`` marker so ``FakeTelethonClient`` can
+        # tell a reaction request apart from the common-chats one.
+        return {
+            "kind": "reaction",
+            "peer": peer,
+            "message_id": message_id,
+            "emoji": emoji,
+            "big": big,
+        }
+
     return TelegramClientManager(
         settings,
         client_factory=factory,
         common_chats_request=common_chats_request,
+        reaction_request=reaction_request,
     )
 
 
@@ -434,6 +449,408 @@ def test_mark_chat_read_permission_limited_maps_to_403() -> None:
     )
 
 
+# --- POST /chats/{chat_ref}/messages ----------------------------------------
+
+
+def test_send_message_returns_action_envelope() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    sent = FakeSentMessage(message_id=2002, message="ship it")
+    manager = _manager(entities={-100: chat}, sent_message=sent)
+    client = _client_with_manager(manager)
+    resp = client.post("/chats/-100/messages", json={"text": "ship it"})
+    assert resp.status_code == 201
+    body = resp.json()
+    assert body["ok"] is True
+    data = body["data"]
+    # The action is named explicitly for CLI/skill confirmation flows.
+    assert data["action"] == "message_sent"
+    assert data["chat_id"] == -100
+    assert data["message_id"] == 2002
+    assert data["reply_to_message_id"] is None
+    assert data["message"]["id"] == 2002
+    assert data["message"]["text"] == "ship it"
+    assert data["message"]["sanitized"] is True
+
+
+def test_send_message_forwards_parse_mode_and_silent() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    fake_client_holder: dict[str, FakeTelethonClient] = {}
+    settings = load_settings(env=dict(VALID_ENV))
+
+    def factory(_cfg) -> FakeTelethonClient:
+        c = FakeTelethonClient(entities={-100: chat})
+        fake_client_holder["client"] = c
+        return c
+
+    manager = TelegramClientManager(settings, client_factory=factory)
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages",
+        json={"text": "hello", "parse_mode": "HTML", "silent": True},
+    )
+    assert resp.status_code == 201
+    call = fake_client_holder["client"].send_message_calls[0]
+    # parse_mode is normalized to lower-case; silent is forwarded as given.
+    assert call["parse_mode"] == "html"
+    assert call["silent"] is True
+    assert call["reply_to"] is None
+
+
+def test_send_message_rejects_invalid_parse_mode() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post(
+        "/chats/-100/messages",
+        json={"text": "hi", "parse_mode": "rtf"},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == ErrorCode.validation_error.value
+
+
+def test_send_message_rejects_empty_text() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post("/chats/-100/messages", json={"text": ""})
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == ErrorCode.validation_error.value
+
+
+def test_send_message_rejects_unknown_field() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post(
+        "/chats/-100/messages",
+        json={"text": "hi", "bogus": True},
+    )
+    assert resp.status_code == 422
+
+
+def test_send_message_auth_required_when_not_logged_in() -> None:
+    client = _client_with_manager(_manager(authorized=False))
+    resp = client.post("/chats/-100/messages", json={"text": "hi"})
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_auth_required.value
+
+
+def test_send_message_invalid_target_returns_404() -> None:
+    client = _client_with_manager(_manager(entities={}))
+    resp = client.post("/chats/@ghost/messages", json={"text": "hi"})
+    assert resp.status_code == 404
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_entity_not_found.value
+    )
+
+
+def test_send_message_permission_denied_maps_to_403() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(
+        entities={-100: chat}, send_message_error=_permission_error()
+    )
+    client = _client_with_manager(manager)
+    resp = client.post("/chats/-100/messages", json={"text": "hi"})
+    assert resp.status_code == 403
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_permission_denied.value
+    )
+
+
+def test_send_message_sanitizes_outgoing_text() -> None:
+    # Control characters in the agent-supplied body must be stripped before
+    # the text is sent, so a hostile payload cannot smuggle them through.
+    chat = FakeChat(chat_id=-100, title="Chat")
+    fake_holder: dict[str, FakeTelethonClient] = {}
+    settings = load_settings(env=dict(VALID_ENV))
+
+    def factory(_cfg) -> FakeTelethonClient:
+        c = FakeTelethonClient(entities={-100: chat})
+        fake_holder["client"] = c
+        return c
+
+    manager = TelegramClientManager(settings, client_factory=factory)
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages", json={"text": "safe\x07\x00text"}
+    )
+    assert resp.status_code == 201
+    sent_text = fake_holder["client"].send_message_calls[0]["message"]
+    assert "\x07" not in sent_text and "\x00" not in sent_text
+    assert "safe" in sent_text and "text" in sent_text
+
+
+# --- POST /chats/{chat_ref}/messages/{message_id}/reply ---------------------
+
+
+def test_reply_to_message_threads_under_target() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    sent = FakeSentMessage(message_id=3003, message="agreed")
+    manager = _manager(entities={-100: chat}, sent_message=sent)
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages/77/reply", json={"text": "agreed"}
+    )
+    assert resp.status_code == 201
+    data = resp.json()["data"]
+    assert data["action"] == "message_sent"
+    assert data["reply_to_message_id"] == 77
+    assert data["message_id"] == 3003
+    # The created message carries the threading back-reference.
+    assert data["message"]["reply_to_message_id"] == 77
+
+
+def test_reply_then_plain_send_does_not_leak_reply_marker() -> None:
+    # A reply followed by a plain send through the same client must not leak
+    # the reply threading marker onto the second message. Guards against the
+    # fixture mutating a shared sent-message instance across calls.
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(entities={-100: chat})
+    client = _client_with_manager(manager)
+    reply = client.post(
+        "/chats/-100/messages/77/reply", json={"text": "agreed"}
+    )
+    assert reply.status_code == 201
+    assert reply.json()["data"]["message"]["reply_to_message_id"] == 77
+    # A subsequent plain send on the same client/manager must be unthreaded.
+    plain = client.post("/chats/-100/messages", json={"text": "fresh"})
+    assert plain.status_code == 201
+    plain_data = plain.json()["data"]
+    assert plain_data["reply_to_message_id"] is None
+    assert plain_data["message"]["reply_to_message_id"] is None
+
+
+def test_reply_to_message_auth_required() -> None:
+    client = _client_with_manager(_manager(authorized=False))
+    resp = client.post(
+        "/chats/-100/messages/5/reply", json={"text": "hi"}
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_auth_required.value
+
+
+# --- DELETE /chats/{chat_ref}/messages/{message_id} -------------------------
+
+
+def test_delete_message_returns_action_envelope() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(entities={-100: chat})
+    client = _client_with_manager(manager)
+    resp = client.delete("/chats/-100/messages/88")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["action"] == "message_deleted"
+    assert data["chat_id"] == -100
+    assert data["message_id"] == 88
+    assert data["deleted"] is True
+    assert data["revoke"] is True
+
+
+def test_delete_message_respects_revoke_flag() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    fake_holder: dict[str, FakeTelethonClient] = {}
+    settings = load_settings(env=dict(VALID_ENV))
+
+    def factory(_cfg) -> FakeTelethonClient:
+        c = FakeTelethonClient(entities={-100: chat})
+        fake_holder["client"] = c
+        return c
+
+    manager = TelegramClientManager(settings, client_factory=factory)
+    client = _client_with_manager(manager)
+    data = client.delete(
+        "/chats/-100/messages/88", params={"revoke": False}
+    ).json()["data"]
+    assert data["revoke"] is False
+    call = fake_holder["client"].delete_messages_calls[0]
+    assert call["revoke"] is False
+    assert call["message_ids"] == [88]
+
+
+def test_delete_message_auth_required() -> None:
+    client = _client_with_manager(_manager(authorized=False))
+    resp = client.delete("/chats/-100/messages/1")
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_auth_required.value
+
+
+def test_delete_message_invalid_target_returns_404() -> None:
+    client = _client_with_manager(_manager(entities={}))
+    resp = client.delete("/chats/@ghost/messages/1")
+    assert resp.status_code == 404
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_entity_not_found.value
+    )
+
+
+def test_delete_message_permission_denied_maps_to_403() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(
+        entities={-100: chat}, delete_messages_error=_permission_error()
+    )
+    client = _client_with_manager(manager)
+    resp = client.delete("/chats/-100/messages/1")
+    assert resp.status_code == 403
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_permission_denied.value
+    )
+
+
+# --- POST/DELETE /chats/{chat_ref}/messages/{message_id}/reactions ----------
+
+
+def test_set_reaction_returns_action_envelope() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(entities={-100: chat})
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages/55/reactions", json={"emoji": "\U0001f44d"}
+    )
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["action"] == "reaction_set"
+    assert data["chat_id"] == -100
+    assert data["message_id"] == 55
+    assert data["emoji"] == "\U0001f44d"
+
+
+def test_set_reaction_accepts_long_zwj_emoji() -> None:
+    # A single emoji built from a ZWJ chain with skin-tone modifiers can run
+    # past 16 Python characters; the request model's bound (32) must accept it
+    # rather than rejecting a legitimate reaction as too long at validation.
+    # (``sanitize_text`` later strips the ZWJ joiners, so the round-tripped
+    # ``emoji`` differs from the input — what matters here is that the request
+    # is not rejected with a 422 for being over-length.)
+    zwj = "‍"
+    long_emoji = zwj.join(
+        [
+            "\U0001f468",
+            "\U0001f3ff",
+            "\U0001f469",
+            "\U0001f3fd",
+            "\U0001f467",
+            "\U0001f3fb",
+            "\U0001f466",
+            "\U0001f3fe",
+            "\U0001f468",
+            "\U0001f3fc",
+        ]
+    )
+    # Guard the premise: this would have failed the old max_length=16 bound.
+    assert len(long_emoji) > 16
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(entities={-100: chat})
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages/55/reactions", json={"emoji": long_emoji}
+    )
+    # Not a 422: the over-length validation bound accepted the reaction.
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["action"] == "reaction_set"
+    assert data["message_id"] == 55
+
+
+def test_set_reaction_rejects_overlong_emoji() -> None:
+    # Past the 32-character bound the request is still rejected, so the field
+    # cannot be abused to smuggle an arbitrarily long string.
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post(
+        "/chats/-100/messages/55/reactions",
+        json={"emoji": "\U0001f44d" * 33},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == ErrorCode.validation_error.value
+
+
+def test_set_reaction_requires_emoji() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post("/chats/-100/messages/55/reactions", json={})
+    assert resp.status_code == 422
+
+
+def test_set_reaction_rejects_unknown_field() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    client = _client_with_manager(_manager(entities={-100: chat}))
+    resp = client.post(
+        "/chats/-100/messages/55/reactions",
+        json={"emoji": "\U0001f44d", "bogus": 1},
+    )
+    assert resp.status_code == 422
+
+
+def test_set_reaction_auth_required() -> None:
+    client = _client_with_manager(_manager(authorized=False))
+    resp = client.post(
+        "/chats/-100/messages/55/reactions", json={"emoji": "\U0001f44d"}
+    )
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_auth_required.value
+
+
+def test_set_reaction_invalid_target_returns_404() -> None:
+    client = _client_with_manager(_manager(entities={}))
+    resp = client.post(
+        "/chats/@ghost/messages/55/reactions", json={"emoji": "\U0001f44d"}
+    )
+    assert resp.status_code == 404
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_entity_not_found.value
+    )
+
+
+def test_set_reaction_permission_denied_maps_to_403() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(
+        entities={-100: chat}, reaction_error=_permission_error()
+    )
+    client = _client_with_manager(manager)
+    resp = client.post(
+        "/chats/-100/messages/55/reactions", json={"emoji": "\U0001f44d"}
+    )
+    assert resp.status_code == 403
+    assert (
+        resp.json()["error"]["code"]
+        == ErrorCode.telegram_permission_denied.value
+    )
+
+
+def test_clear_reaction_returns_action_envelope() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(entities={-100: chat})
+    client = _client_with_manager(manager)
+    resp = client.delete("/chats/-100/messages/55/reactions")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["action"] == "reaction_cleared"
+    assert data["chat_id"] == -100
+    assert data["message_id"] == 55
+    # No reaction remains, so the emoji field is null.
+    assert data["emoji"] is None
+
+
+def test_clear_reaction_auth_required() -> None:
+    client = _client_with_manager(_manager(authorized=False))
+    resp = client.delete("/chats/-100/messages/55/reactions")
+    assert resp.status_code == 401
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_auth_required.value
+
+
+def test_clear_reaction_flood_wait_maps_to_429() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    manager = _manager(
+        entities={-100: chat}, reaction_error=_flood_wait_error()
+    )
+    client = _client_with_manager(manager)
+    resp = client.delete("/chats/-100/messages/55/reactions")
+    assert resp.status_code == 429
+    assert resp.json()["error"]["code"] == ErrorCode.telegram_flood_wait.value
+
+
 # --- GET /users/{user_ref}/common-chats -------------------------------------
 
 
@@ -506,6 +923,8 @@ def test_chat_routes_in_openapi() -> None:
         "/chats/{chat_ref}/messages/{message_id}",
         "/chats/{chat_ref}/messages/{message_id}/context",
         "/chats/{chat_ref}/messages/{message_id}/link",
+        "/chats/{chat_ref}/messages/{message_id}/reply",
+        "/chats/{chat_ref}/messages/{message_id}/reactions",
         "/chats/{chat_ref}/read",
         "/users/{user_ref}/common-chats",
     ):
@@ -514,3 +933,17 @@ def test_chat_routes_in_openapi() -> None:
     chats_get = paths["/chats"]["get"]
     for status in ("422", "500", "503"):
         assert status in chats_get["responses"]
+    # The message-write surface exposes the expected HTTP verbs.
+    messages_path = paths["/chats/{chat_ref}/messages"]
+    assert "post" in messages_path
+    message_id_path = paths["/chats/{chat_ref}/messages/{message_id}"]
+    assert "delete" in message_id_path
+    reactions_path = paths["/chats/{chat_ref}/messages/{message_id}/reactions"]
+    assert "post" in reactions_path and "delete" in reactions_path
+
+
+def test_send_message_response_has_201_in_openapi() -> None:
+    spec = TestClient(create_app()).get("/openapi.json").json()
+    post_op = spec["paths"]["/chats/{chat_ref}/messages"]["post"]
+    # A send is a resource creation; advertise 201 so agents discover it.
+    assert "201" in post_op["responses"]

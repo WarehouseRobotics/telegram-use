@@ -247,10 +247,11 @@ Send/reply requests should support text, parse mode, reply markup only if
 explicitly implemented, optional silent/background flags, and optional media
 references produced by upload endpoints.
 
-### Implemented: message reads (read-only)
+### Implemented: message reads and writes
 
-The read-first message endpoints are implemented in `api/app/chats.py` and the
-matching `TelegramClientManager` methods. All require an authenticated session.
+The message read and write endpoints are implemented in `api/app/chats.py` and
+the matching `TelegramClientManager` methods. All require an authenticated
+session and map every Telethon/transport fault through `map_telegram_error`.
 
 - `GET /chats/{chat_ref}/messages` lists recent messages, newest first, as
   `MessageSummary` objects. Paginated via `limit` (1-100, default 50) and
@@ -277,10 +278,43 @@ matching `TelegramClientManager` methods. All require an authenticated session.
   read-receipt operation only: it updates the account's own unread marker and
   never modifies message content or membership.
 
-Response models `ChatSummary`, `MessageSummary`, `MessageLink`, and
-`ReadReceipt` live in `api/app/models.py`. The summary models use
-`extra="allow"` and act as OpenAPI documentation aids; the `normalize.py`
-serializers remain the single source of truth for the actual payload shape.
+The write and reaction endpoints below perform externally visible Telegram
+actions. Each response names the action it performed and returns stable ids so
+a CLI/skill can drive a human confirmation flow. Agent-supplied text is
+sanitized before it crosses into a real Telegram action.
+
+- `POST /chats/{chat_ref}/messages` sends a new message and returns `201` with a
+  `SentMessage`. The body is a `SendMessageRequest`: `text` (required, 1-4096
+  characters), optional `parse_mode` (`markdown`, `md`, or `html`; omit to send
+  verbatim), and `silent` (suppress the recipient's notification). Unknown
+  fields are rejected. Text that is empty after sanitization yields
+  `validation_error` (`400`).
+- `POST /chats/{chat_ref}/messages/{message_id}/reply` sends a reply threaded
+  under an existing message; same `SendMessageRequest` body, `201` response, and
+  a `SentMessage` whose `reply_to_message_id` records the target.
+- `DELETE /chats/{chat_ref}/messages/{message_id}` deletes a message and returns
+  a `MessageDeletion`. The `revoke` query flag defaults to `true` (delete for
+  everyone); set it `false` to delete only the account's own copy. `deleted`
+  reports that Telegram *accepted* the request — Telegram's delete API does not
+  error on an unknown message id, so deleting a non-existent id still yields
+  `deleted: true`.
+- `POST /chats/{chat_ref}/messages/{message_id}/reactions` sets a single emoji
+  reaction, replacing any reaction the account previously placed, and returns a
+  `ReactionResult` with `action: "reaction_set"`. The body is a
+  `SetReactionRequest`: `emoji` (required, 1-32 characters so skin-tone/ZWJ
+  sequences fit) and `big` (play a large animation). Unknown fields are
+  rejected.
+- `DELETE /chats/{chat_ref}/messages/{message_id}/reactions` clears any reaction
+  the account placed on the message and returns a `ReactionResult` with
+  `action: "reaction_cleared"` and `emoji: null`. It takes no body.
+
+Response models `ChatSummary`, `MessageSummary`, `MessageLink`, `ReadReceipt`,
+`SentMessage`, `MessageDeletion`, and `ReactionResult`, and request models
+`SendMessageRequest` and `SetReactionRequest`, live in `api/app/models.py`. The
+summary models use `extra="allow"` and act as OpenAPI documentation aids; the
+`normalize.py` serializers remain the single source of truth for the actual
+payload shape. The request models use `extra="forbid"` so unknown fields are
+rejected.
 
 ## Contacts
 

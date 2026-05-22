@@ -155,6 +155,40 @@ class FakeCommonChats:
         self.chats = chats
 
 
+class FakeSentMessage:
+    """A minimal stand-in for the Telethon ``Message`` returned by a send.
+
+    ``send_message`` on the real client resolves to the freshly created
+    ``Message``; the manager serializes it through ``message_to_dict``. This
+    double carries just the fields that serializer reads.
+    """
+
+    def __init__(
+        self,
+        *,
+        message_id: int = 1001,
+        message: str | None = "hello",
+        out: bool = True,
+        reply_to_msg_id: int | None = None,
+    ) -> None:
+        self.id = message_id
+        self.message = message
+        self.text = message
+        self.out = out
+        self.date = None
+        self.from_id = None
+        self.sender = None
+        self.media = None
+        self.fwd_from = None
+        # ``reply_to`` mirrors Telethon's nested ``reply_to.reply_to_msg_id``.
+        if reply_to_msg_id is not None:
+            self.reply_to = type(
+                "FakeReplyTo", (), {"reply_to_msg_id": reply_to_msg_id}
+            )()
+        else:
+            self.reply_to = None
+
+
 class FakeTelethonClient:
     """In-memory Telethon client double.
 
@@ -181,6 +215,10 @@ class FakeTelethonClient:
         iter_dialogs_error: BaseException | None = None,
         read_error: BaseException | None = None,
         common_chats_error: BaseException | None = None,
+        send_message_error: BaseException | None = None,
+        delete_messages_error: BaseException | None = None,
+        reaction_error: BaseException | None = None,
+        sent_message: object | None = None,
     ) -> None:
         self._authorized = authorized
         self._me = me if me is not None else FakeUser()
@@ -201,6 +239,14 @@ class FakeTelethonClient:
         self._iter_dialogs_error = iter_dialogs_error
         self._read_error = read_error
         self._common_chats_error = common_chats_error
+        self._send_message_error = send_message_error
+        self._delete_messages_error = delete_messages_error
+        self._reaction_error = reaction_error
+        # The ``Message`` a ``send_message`` call resolves to. Defaults to a
+        # generic outgoing message so send tests need not supply one.
+        self._sent_message = (
+            sent_message if sent_message is not None else FakeSentMessage()
+        )
         # Call counters / argument captures for assertions.
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -208,6 +254,8 @@ class FakeTelethonClient:
         self.get_messages_calls: list[dict[str, object]] = []
         self.read_calls: list[dict[str, object]] = []
         self.request_calls: list[object] = []
+        self.send_message_calls: list[dict[str, object]] = []
+        self.delete_messages_calls: list[dict[str, object]] = []
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -317,9 +365,84 @@ class FakeTelethonClient:
             raise self._read_error
         return True
 
+    async def send_message(
+        self,
+        entity: object,
+        message: str,
+        *,
+        parse_mode: str | None = None,
+        silent: bool = False,
+        reply_to: int | None = None,
+    ) -> object:
+        """Stand-in for Telethon's ``send_message``.
+
+        Records the call arguments for assertions and returns a *fresh*
+        ``Message`` per call, mirroring how the real client resolves each send
+        to a distinct newly created message. The scripted ``_sent_message``
+        supplies the message id/body/out flag; ``reply_to`` is threaded onto
+        the per-call copy so a reply's ``reply_to_message_id`` serializes
+        correctly without leaking the marker into a later non-reply send.
+        """
+        self.send_message_calls.append(
+            {
+                "entity": entity,
+                "message": message,
+                "parse_mode": parse_mode,
+                "silent": silent,
+                "reply_to": reply_to,
+            }
+        )
+        if self._send_message_error is not None:
+            raise self._send_message_error
+        template = self._sent_message
+        # Build a fresh result per call from the scripted template so repeated
+        # sends in one test never cross-contaminate (especially ``reply_to``).
+        existing_reply = getattr(template, "reply_to", None)
+        existing_reply_id = getattr(existing_reply, "reply_to_msg_id", None)
+        return FakeSentMessage(
+            message_id=getattr(template, "id", 1001),
+            message=getattr(template, "message", "hello"),
+            out=getattr(template, "out", True),
+            reply_to_msg_id=(
+                reply_to if reply_to is not None else existing_reply_id
+            ),
+        )
+
+    async def delete_messages(
+        self,
+        entity: object,
+        message_ids: list[int],
+        *,
+        revoke: bool = True,
+    ) -> object:
+        """Stand-in for Telethon's ``delete_messages``.
+
+        The real client returns a list of ``messages.AffectedMessages``; the
+        manager only checks truthiness, so a non-empty list is enough.
+        """
+        self.delete_messages_calls.append(
+            {"entity": entity, "message_ids": message_ids, "revoke": revoke}
+        )
+        if self._delete_messages_error is not None:
+            raise self._delete_messages_error
+        return [object()]
+
     async def __call__(self, request: object) -> object:
-        """Stand-in for invoking a raw Telethon request (common chats)."""
+        """Stand-in for invoking a raw Telethon request.
+
+        The manager invokes two kinds of raw request through the callable
+        client: the common-chats request and the reaction request. The test
+        sentinels are plain dicts; this dispatches on a marker key so reaction
+        and common-chats paths can be scripted independently while staying
+        fully offline.
+        """
         self.request_calls.append(request)
+        if isinstance(request, dict) and request.get("kind") == "reaction":
+            if self._reaction_error is not None:
+                raise self._reaction_error
+            # The real ``SendReaction`` resolves to an ``Updates`` object; the
+            # manager ignores the value, so any truthy object suffices.
+            return object()
         if self._common_chats_error is not None:
             raise self._common_chats_error
         return FakeCommonChats(list(self._common_chats))

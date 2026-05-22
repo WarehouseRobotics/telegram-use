@@ -45,6 +45,7 @@ from app.normalize import (
     message_to_dict,
     resolve_entity,
 )
+from app.normalize import _safe_int
 from app.normalize import map_telegram_error as _safe_telegram_error
 from app.normalize import me_to_safe_dict, sanitize_text
 
@@ -56,6 +57,7 @@ __all__ = [
     "TelegramClientManager",
     "ClientFactory",
     "CommonChatsRequestFactory",
+    "ReactionRequestFactory",
     "manager",
     "sanitize_text",
     "me_to_safe_dict",
@@ -100,6 +102,12 @@ ClientFactory = Callable[[Settings], TelegramClient]
 # test suite injects a sentinel so it never needs Telethon's request classes.
 CommonChatsRequestFactory = Callable[[object, int], object]
 
+# A factory builds the Telethon ``messages.SendReaction`` request for a
+# resolved chat entity, message id, and optional emoji (``None`` clears the
+# reaction). The real factory imports Telethon lazily; the offline test suite
+# injects a sentinel so reaction tests never need Telethon's request classes.
+ReactionRequestFactory = Callable[[object, int, str | None, bool], object]
+
 
 def _build_common_chats_request(user: object, limit: int) -> object:
     """Construct a real Telethon ``GetCommonChatsRequest``.
@@ -111,6 +119,25 @@ def _build_common_chats_request(user: object, limit: int) -> object:
     from telethon.tl.functions.messages import GetCommonChatsRequest
 
     return GetCommonChatsRequest(user_id=user, max_id=0, limit=limit)
+
+
+def _build_reaction_request(
+    peer: object, message_id: int, emoji: str | None, big: bool
+) -> object:
+    """Construct a real Telethon ``SendReactionRequest``.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    A non-empty ``emoji`` sets a single standard-emoji reaction; ``emoji`` of
+    ``None`` sends an empty reaction list, which clears any existing reaction.
+    """
+    from telethon.tl.functions.messages import SendReactionRequest
+    from telethon.tl.types import ReactionEmoji
+
+    reaction = [ReactionEmoji(emoticon=emoji)] if emoji is not None else []
+    return SendReactionRequest(
+        peer=peer, msg_id=message_id, reaction=reaction, big=big
+    )
 
 
 def _build_telethon_client(cfg: Settings) -> TelegramClient:
@@ -176,14 +203,17 @@ class TelegramClientManager:
         common_chats_request: CommonChatsRequestFactory = (
             _build_common_chats_request
         ),
+        reaction_request: ReactionRequestFactory = _build_reaction_request,
     ) -> None:
         # ``client_factory`` is injectable so the offline test suite can
         # substitute a mock without importing or contacting Telethon.
-        # ``common_chats_request`` is likewise injectable so common-chats
-        # tests need not construct a real Telethon request object.
+        # ``common_chats_request`` and ``reaction_request`` are likewise
+        # injectable so common-chats and reaction tests need not construct real
+        # Telethon request objects.
         self._settings = settings if settings is not None else default_settings
         self._client_factory = client_factory
         self._common_chats_request = common_chats_request
+        self._reaction_request = reaction_request
         self._accounts: dict[str, _AccountClient] = {}
 
     # --- account routing ---------------------------------------------------
@@ -713,6 +743,175 @@ class TelegramClientManager:
             "chat_id": chat.get("id") if chat is not None else None,
             "marked_read": bool(result),
             "max_id": max_id,
+        }
+
+    # --- message writes and reactions --------------------------------------
+    #
+    # Every method below performs an externally visible Telegram action. They
+    # all require an authenticated session, resolve the target through the
+    # shared `resolve_entity` helper, sanitize any agent-supplied text before
+    # it crosses the trust boundary, and map every Telethon/transport fault to
+    # a safe `ApiError`. The returned dict always names the action it
+    # performed so the CLI/skill confirmation flow can present it clearly.
+
+    async def send_message(
+        self,
+        chat_ref: str,
+        text: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        parse_mode: str | None = None,
+        silent: bool = False,
+        reply_to: int | None = None,
+    ) -> dict[str, object]:
+        """Send a message to a chat, optionally as a reply.
+
+        ``text`` is the agent-supplied body; it is sanitized as multi-line free
+        text before being handed to Telethon so a hostile payload cannot
+        smuggle control characters into the outgoing message. ``parse_mode``
+        selects optional formatting; ``silent`` suppresses the recipient's
+        notification; ``reply_to`` threads the message under an existing one.
+
+        Returns a normalized result naming the action, the resolved chat id,
+        the new message id, and a serialized copy of the created message so the
+        caller can confirm the externally visible effect.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+        # Sanitize the outgoing body: this is the one place agent-supplied text
+        # crosses into a real Telegram action, so it gets the same treatment as
+        # inbound user content. An empty result after cleaning is rejected so a
+        # control-character-only payload cannot send a blank message.
+        clean = sanitize_text(text, multiline=True)
+        if not clean:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Message text is empty after sanitization.",
+                status_code=400,
+            )
+
+        async def _send() -> object:
+            return await client.send_message(
+                entity,
+                clean,
+                parse_mode=parse_mode,
+                silent=silent,
+                reply_to=reply_to,
+            )
+
+        what = "reply to message" if reply_to is not None else "send message"
+        sent = await self._run_telegram(account, what, _send())
+        message = message_to_dict(sent)
+        return {
+            "action": "message_sent",
+            "chat_id": _safe_int(getattr(entity, "id", None)),
+            "message_id": message.get("id") if message is not None else None,
+            "reply_to_message_id": reply_to,
+            "message": message,
+        }
+
+    async def delete_message(
+        self,
+        chat_ref: str,
+        message_id: int,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        revoke: bool = True,
+    ) -> dict[str, object]:
+        """Delete a message from a chat.
+
+        ``revoke`` deletes the message for everyone (the default); when false
+        only the account's own copy is removed. Returns a normalized result
+        naming the action so the CLI/skill can confirm the destructive effect.
+
+        Note on ``deleted``: Telegram's delete API does not error on an unknown
+        message id — it returns a truthy ``AffectedMessages`` regardless. So
+        ``deleted`` reports that Telegram *accepted* the delete request, not
+        that a message was definitely removed; deleting a non-existent id still
+        yields ``deleted: true``.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _delete() -> object:
+            return await client.delete_messages(
+                entity, [message_id], revoke=revoke
+            )
+
+        result = await self._run_telegram(
+            account, "delete message", _delete()
+        )
+        return {
+            "action": "message_deleted",
+            "chat_id": _safe_int(getattr(entity, "id", None)),
+            "message_id": message_id,
+            "deleted": bool(result),
+            "revoke": revoke,
+        }
+
+    async def set_reaction(
+        self,
+        chat_ref: str,
+        message_id: int,
+        emoji: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        big: bool = False,
+    ) -> dict[str, object]:
+        """Set a single emoji reaction on a message.
+
+        ``emoji`` is the agent-supplied reaction; it is sanitized as a short
+        identity field before being sent. The Telethon request is built by the
+        injectable :func:`_build_reaction_request` factory so reaction tests
+        stay fully offline. Returns a normalized result naming the action.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+        clean = sanitize_text(emoji)
+        if not clean:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Reaction emoji is empty after sanitization.",
+                status_code=400,
+            )
+
+        async def _react() -> object:
+            request = self._reaction_request(entity, message_id, clean, big)
+            return await client(request)
+
+        await self._run_telegram(account, "set reaction", _react())
+        return {
+            "action": "reaction_set",
+            "chat_id": _safe_int(getattr(entity, "id", None)),
+            "message_id": message_id,
+            "emoji": clean,
+        }
+
+    async def clear_reaction(
+        self,
+        chat_ref: str,
+        message_id: int,
+        account: str = DEFAULT_ACCOUNT,
+    ) -> dict[str, object]:
+        """Clear any reaction the account placed on a message.
+
+        Issues an empty-reaction request (``emoji=None``) through the
+        injectable reaction-request factory. Returns a normalized result
+        naming the action; ``emoji`` is ``null`` because nothing remains set.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _clear() -> object:
+            request = self._reaction_request(entity, message_id, None, False)
+            return await client(request)
+
+        await self._run_telegram(account, "clear reaction", _clear())
+        return {
+            "action": "reaction_cleared",
+            "chat_id": _safe_int(getattr(entity, "id", None)),
+            "message_id": message_id,
+            "emoji": None,
         }
 
     async def common_chats(

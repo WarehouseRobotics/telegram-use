@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
+from typing import AsyncIterator, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -70,6 +70,44 @@ def _error_response(
     return JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
 
 
+def _json_safe(value: object) -> object:
+    """Coerce an arbitrary value into a JSON-serializable form.
+
+    Validation error entries can carry an exception object (for example a
+    ``ValueError`` raised by a custom Pydantic validator) inside ``ctx``.
+    Such objects are not JSON-serializable; this collapses anything that is
+    not a plain JSON type to its string form so the error response is always
+    encodable.
+    """
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return str(value)
+
+
+def _safe_validation_errors(
+    exc: RequestValidationError,
+) -> list[dict[str, object]]:
+    """Return ``exc.errors()`` with every entry coerced to a JSON-safe shape.
+
+    The structural fields (``loc``, ``msg``, ``type``) are always JSON-safe;
+    only ``ctx`` may carry a non-serializable object, so the whole entry is
+    passed through :func:`_json_safe` defensively.
+
+    Each ``exc.errors()`` entry is a mapping, so :func:`_json_safe` always
+    returns a ``dict`` here; the per-entry result is narrowed with ``cast`` so
+    the declared ``list[dict[str, object]]`` return type holds without a loose
+    blanket ``type: ignore``.
+    """
+    return [
+        cast("dict[str, object]", _json_safe(dict(entry)))
+        for entry in exc.errors()
+    ]
+
+
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     """Application lifespan: connect lazily, shut down Telethon clients cleanly.
@@ -103,9 +141,10 @@ def create_app() -> FastAPI:
             {
                 "name": "chats",
                 "description": (
-                    "Chat discovery and message reads: list and inspect "
-                    "chats, read and search messages, message context and "
-                    "links, read receipts, and common chats."
+                    "Chat discovery, message reads, and message actions: list "
+                    "and inspect chats, read and search messages, message "
+                    "context and links, send/reply/delete messages, set and "
+                    "clear reactions, read receipts, and common chats."
                 ),
             },
         ],
@@ -126,13 +165,16 @@ def create_app() -> FastAPI:
     async def handle_validation_error(
         _: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        # Pydantic error entries are safe to expose: they describe field
-        # locations and constraints, not values supplied by the caller.
+        # Pydantic error entries describe field locations and constraints, not
+        # caller-supplied values. A custom validator that raises ``ValueError``
+        # leaves the exception object inside an entry's ``ctx``, which is not
+        # JSON-serializable; coerce every entry to a JSON-safe form before it
+        # reaches the response so the error path never crashes.
         return _error_response(
             status_code=422,
             code=ErrorCode.validation_error,
             message="Request validation failed.",
-            details={"errors": exc.errors()},
+            details={"errors": _safe_validation_errors(exc)},
         )
 
     @app.exception_handler(StarletteHTTPException)
