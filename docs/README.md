@@ -25,12 +25,16 @@ build the project from the current skeleton without guessing behavior.
 - `api/app/telegram.py`: `TelegramClientManager` — Telethon client lifecycle,
   session handling, and auth state.
 - `api/app/normalize.py`: shared sanitization, entity-reference parsing and
-  resolution, Telethon error mapping, and entity serializers.
+  resolution, local file-path confinement, Telethon error mapping, and entity
+  serializers.
 - `api/app/accounts.py`: account lifecycle and identity router (`/accounts`).
 - `api/app/chats.py`: chat discovery, message read, and message write/reaction
   routers (`/chats`, `/users/{user_ref}/common-chats`).
+- `api/app/media.py`: media upload-registration, send, inspect, and download
+  routers (`/media`, `/chats/{chat_ref}/media`).
 - `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
-  the client manager, the account endpoints, and the chat/message endpoints.
+  the client manager, the account endpoints, and the chat/message/media
+  endpoints.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
   `tests`).

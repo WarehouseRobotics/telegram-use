@@ -343,6 +343,64 @@ Media responses should include type, MIME type, size where known, safe filename,
 download path when applicable, and source message metadata. Do not automatically
 open downloaded files.
 
+### Implemented: media upload, send, inspect, and download
+
+The media surface is implemented in `api/app/media.py` (two routers: a `/media`
+router for upload registration and a `/chats`-scoped router for the chat media
+routes) and the matching `register_upload`/`send_media`/`inspect_media`/
+`download_media` methods on `TelegramClientManager`. All four routes carry the
+`media` OpenAPI tag.
+
+- `POST /media/uploads` validates a local file path and returns a reusable
+  `MediaUploadRef` (`201`). The path is confined inside the data directory; a
+  path that escapes it, does not exist, or is not a regular readable file is
+  rejected with a structured file error. The response carries an `upload_ref`
+  (the data-directory-relative path), the path-free `filename`, `size`, and
+  guessed `mime_type`. This performs **no** Telegram action, so it does not
+  require an authenticated session — only valid configuration.
+- `POST /chats/{chat_ref}/media` sends a local file as media and returns `201`
+  with a `SentMedia`. The `SendMediaRequest` body must carry **exactly one** of
+  `upload_ref` (from `POST /media/uploads`) or `path`; both or neither yields
+  `validation_error` (`400`). The chosen reference is re-confined and
+  re-validated inside the data directory before sending, so an upload reference
+  cannot be replayed to read an arbitrary host file. The optional `caption`
+  (up to 1024 chars) is sanitized as free text; an empty caption is sent as no
+  caption rather than rejected — a deliberate divergence from
+  `POST /chats/{chat_ref}/messages`, where empty text is invalid. `parse_mode`
+  and `silent` behave as on the message send routes. This is an externally
+  visible action: `SentMedia` names the action and returns the resolved
+  `chat_id`, the new `message_id`, and a normalized `message`.
+- `GET /chats/{chat_ref}/messages/{message_id}/media` inspects a message's
+  attached media and returns a `MediaSummary` (kind, MIME type, size, path-free
+  sanitized filename). A missing or deleted message yields
+  `telegram_entity_not_found` (`404`); a message that exists but carries no
+  media yields `not_found` (`404`) so the two cases are distinguishable. This
+  is read-only.
+- `POST /chats/{chat_ref}/messages/{message_id}/media/download` downloads a
+  message's media into `<DATA_DIR>/downloads` (created if missing) and returns
+  `201` with a `DownloadedMedia`. An optional `filename` query parameter
+  overrides the destination name and is reduced to a path-free basename so it
+  cannot redirect the write. A message without media yields `not_found`; an
+  unwritable downloads directory yields a structured file error (`500`). The
+  downloaded file is never opened or executed — `opened` is always `false` and
+  the response only reports the resolved `path` and metadata.
+
+All caller-supplied file paths flow through `confine_to_data_dir`
+(`api/app/normalize.py`), which resolves the path — interpreting a relative
+path against the data directory and collapsing `..`/symlinks via `realpath` —
+and rejects anything that escapes the data directory via an absolute prefix or
+traversal. File-path faults are raised as `file_error`, a structured error with
+the `validation_error` code (load-bearing for the CLI file-error exit-code
+mapping) and fixed, secret-free text that never echoes an absolute host path.
+
+`send_media`/`inspect_media`/`download_media` require an authenticated session
+via `require_authorized` and map Telethon faults through `map_telegram_error`;
+`register_upload` carries its own explicit config guard since it never connects.
+
+Request models `MediaUploadRequest` and `SendMediaRequest` (`extra="forbid"`)
+and response models `MediaUploadRef`, `MediaSummary`, `SentMedia`, and
+`DownloadedMedia` (`extra="allow"`) live in `api/app/models.py`.
+
 ## Profile, Folders, and Drafts
 
 Recommended endpoints:

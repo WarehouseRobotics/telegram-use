@@ -8,6 +8,8 @@ stand-in that satisfies the structural interface
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -68,6 +70,60 @@ class FakeChat:
         self.megagroup = megagroup
         self.verified = verified
         self.participants_count = participants_count
+
+
+class FakeDocumentAttribute:
+    """A stand-in for a Telethon ``DocumentAttributeFilename``.
+
+    The real attribute carries a ``file_name``; ``media_to_dict`` reads it off
+    each entry of a document's ``attributes`` list.
+    """
+
+    def __init__(self, *, file_name: str | None = None) -> None:
+        self.file_name = file_name
+
+
+class FakeDocument:
+    """A minimal stand-in for a Telethon ``Document``."""
+
+    def __init__(
+        self,
+        *,
+        mime_type: str | None = "application/pdf",
+        size: int | None = 2048,
+        file_name: str | None = "report.pdf",
+    ) -> None:
+        self.mime_type = mime_type
+        self.size = size
+        self.attributes = (
+            [FakeDocumentAttribute(file_name=file_name)]
+            if file_name is not None
+            else []
+        )
+
+
+class FakeMediaDocument:
+    """A stand-in for a Telethon ``MessageMediaDocument``.
+
+    ``media_to_dict`` reads the nested ``.document``; a photo-style media uses
+    :class:`FakeMediaPhoto` instead.
+    """
+
+    def __init__(self, document: FakeDocument | None = None) -> None:
+        self.document = document if document is not None else FakeDocument()
+        self.photo = None
+
+
+class FakeMediaPhoto:
+    """A stand-in for a Telethon ``MessageMediaPhoto``.
+
+    ``media_to_dict`` only needs the ``.photo`` attribute to be present; the
+    object itself carries no document.
+    """
+
+    def __init__(self) -> None:
+        self.document = None
+        self.photo = object()
 
 
 class FakeForwardHeader:
@@ -219,6 +275,10 @@ class FakeTelethonClient:
         delete_messages_error: BaseException | None = None,
         reaction_error: BaseException | None = None,
         sent_message: object | None = None,
+        send_file_error: BaseException | None = None,
+        download_media_error: BaseException | None = None,
+        downloaded_bytes: bytes | None = None,
+        download_media_returns_none: bool = False,
     ) -> None:
         self._authorized = authorized
         self._me = me if me is not None else FakeUser()
@@ -247,6 +307,16 @@ class FakeTelethonClient:
         self._sent_message = (
             sent_message if sent_message is not None else FakeSentMessage()
         )
+        # Media fixtures. ``send_file`` resolves to ``_sent_message`` like
+        # ``send_message`` does; ``download_media`` writes ``downloaded_bytes``
+        # to disk (so file-metadata assertions have a real file), unless
+        # scripted to fail or to return ``None`` (no downloadable media).
+        self._send_file_error = send_file_error
+        self._download_media_error = download_media_error
+        self._downloaded_bytes = (
+            downloaded_bytes if downloaded_bytes is not None else b"fake-bytes"
+        )
+        self._download_media_returns_none = download_media_returns_none
         # Call counters / argument captures for assertions.
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -256,6 +326,8 @@ class FakeTelethonClient:
         self.request_calls: list[object] = []
         self.send_message_calls: list[dict[str, object]] = []
         self.delete_messages_calls: list[dict[str, object]] = []
+        self.send_file_calls: list[dict[str, object]] = []
+        self.download_media_calls: list[dict[str, object]] = []
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -426,6 +498,62 @@ class FakeTelethonClient:
         if self._delete_messages_error is not None:
             raise self._delete_messages_error
         return [object()]
+
+    async def send_file(
+        self,
+        entity: object,
+        file: object,
+        *,
+        caption: str | None = None,
+        parse_mode: str | None = None,
+        silent: bool = False,
+    ) -> object:
+        """Stand-in for Telethon's ``send_file``.
+
+        Records the call for assertions and resolves to a fresh ``Message``
+        from the scripted ``_sent_message`` template, mirroring how the real
+        client resolves a media send to a newly created message.
+        """
+        self.send_file_calls.append(
+            {
+                "entity": entity,
+                "file": file,
+                "caption": caption,
+                "parse_mode": parse_mode,
+                "silent": silent,
+            }
+        )
+        if self._send_file_error is not None:
+            raise self._send_file_error
+        template = self._sent_message
+        return FakeSentMessage(
+            message_id=getattr(template, "id", 1001),
+            message=getattr(template, "message", caption),
+            out=getattr(template, "out", True),
+        )
+
+    async def download_media(self, message: object, file: object) -> object:
+        """Stand-in for Telethon's ``download_media``.
+
+        Mirrors the relevant real behavior: ``file`` may be a directory (the
+        client picks a name) or a full path; the written path is returned, and
+        ``None`` is returned when the message has no downloadable media. The
+        double actually writes ``_downloaded_bytes`` so the manager's
+        file-metadata read operates on a real file.
+        """
+        self.download_media_calls.append({"message": message, "file": file})
+        if self._download_media_error is not None:
+            raise self._download_media_error
+        if self._download_media_returns_none:
+            return None
+        path = str(file)
+        if os.path.isdir(path):
+            # Telethon picks a name when handed a directory; the double uses a
+            # fixed one so tests can assert on it deterministically.
+            path = os.path.join(path, "downloaded.bin")
+        with open(path, "wb") as handle:
+            handle.write(self._downloaded_bytes)
+        return path
 
     async def __call__(self, request: object) -> object:
         """Stand-in for invoking a raw Telethon request.

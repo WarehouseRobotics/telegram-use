@@ -119,6 +119,8 @@ consistent. It owns three groups of helpers:
   resolve a `chat_ref` / `user_ref` token.
 - **Serialization** — `user_to_dict`, `chat_to_dict`, `message_to_dict`,
   `media_to_dict`, `forward_to_dict`, and `me_to_safe_dict` produce safe dicts.
+- **Local file-path confinement** — `confine_to_data_dir`, `file_error`, and
+  `guess_mime_type` back the media surface (see "File-Path Confinement" below).
 
 The module is stdlib-only (no Telethon import); it talks to a Telethon client
 through a structural `Protocol` so the offline test suite can supply a stub.
@@ -183,6 +185,32 @@ summarizes attached media and forwarded metadata; `media_to_dict` reports type,
 MIME type, size, and a path-free filename; `forward_to_dict` sanitizes the
 attacker-controlled origin name and post author. None of the serializers ever
 read or return a phone number, even when present on a Telethon object.
+
+### File-Path Confinement
+
+The media surface is the only part of the API that touches the host
+filesystem, so caller-supplied paths are treated as untrusted. `normalize.py`
+owns the gate:
+
+- `confine_to_data_dir` resolves a caller-supplied path — joining a relative
+  path onto the data directory (or a named subdirectory such as `downloads`),
+  accepting an absolute path only if it still lands inside, and collapsing
+  `..` and symlinks with `realpath`. A path that escapes the data directory is
+  rejected. It is a pure path check with no filesystem access beyond
+  `realpath`/`abspath`.
+- `file_error` builds a structured, secret-free `ApiError` with the
+  `validation_error` code for filesystem faults (missing file, escape attempt,
+  unwritable destination). The fixed code keeps the CLI's single file-error
+  exit-code bucket intact; the message never echoes an absolute host path.
+- `guess_mime_type` derives a best-effort MIME type from a filename extension
+  only — file contents are never read.
+
+The `TelegramClientManager` media methods (`register_upload`, `send_media`,
+`inspect_media`, `download_media`) run every caller path through this gate
+before any IO. `register_upload`'s `upload_ref` is just the data-directory
+relative path and is re-confined on use by `send_media`, so it is an ergonomic
+alias, not a capability token — forging one grants no extra reach. Downloads
+land under `<DATA_DIR>/downloads` and are never opened or executed.
 
 ## Session Handling
 

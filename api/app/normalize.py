@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import mimetypes
+import os
 import re
 from dataclasses import dataclass
 from enum import Enum
@@ -144,6 +146,89 @@ def sanitize_filename(value: object) -> str | None:
         return None
     base = _cap(base, _FILENAME_CAP)
     return base or None
+
+
+# ---------------------------------------------------------------------------
+# Local file-path handling for the media surface
+# ---------------------------------------------------------------------------
+#
+# Media upload/download deal with the host filesystem. To keep file IO
+# contained, every caller-supplied path is resolved and confined inside the
+# API's data directory (``/data`` in the container). A path that escapes the
+# data directory — via an absolute path elsewhere or ``..`` traversal — is
+# rejected with a structured, secret-free error instead of being followed.
+
+
+def file_error(message: str, *, status_code: int = 400) -> ApiError:
+    """Build a structured, secret-free error for a local-file problem.
+
+    Used by the media endpoints for missing files, paths that escape the data
+    directory, unwritable destinations, and similar filesystem faults. The
+    code is ``validation_error`` so the CLI wrapper maps it to its dedicated
+    file-error exit code; the message is fixed, agent-safe text and never
+    echoes an absolute host path.
+    """
+    return ApiError(
+        ErrorCode.validation_error,
+        message,
+        status_code=status_code,
+    )
+
+
+def confine_to_data_dir(
+    raw_path: object, data_dir: str, *, subdir: str | None = None
+) -> str:
+    """Resolve ``raw_path`` to an absolute path confined inside ``data_dir``.
+
+    The caller-supplied path is interpreted relative to ``data_dir`` (or to
+    ``data_dir/subdir`` when ``subdir`` is given) and normalized. An absolute
+    path is also accepted, but only when it still lands inside ``data_dir``
+    after normalization. Any path that — through ``..`` components or an
+    absolute prefix — would escape the data directory is rejected with a
+    :func:`file_error`. The returned path is absolute and guaranteed to be
+    ``data_dir`` itself or a descendant of it.
+
+    An empty ``raw_path`` resolves to the confinement root itself (``data_dir``
+    or ``data_dir/subdir``), so callers can use this helper to obtain the
+    confined root directory as well as a confined file path.
+
+    This performs no filesystem access beyond ``realpath``/``abspath``; it is
+    purely a path-confinement gate. The raw path is never echoed back because
+    it is caller-controlled and could be misleading.
+    """
+    base = os.path.realpath(os.path.abspath(data_dir))
+    root = base if subdir is None else os.path.join(base, subdir)
+    text = "" if raw_path is None else str(raw_path).strip()
+    # An absolute path is resolved as given; a relative path is joined onto the
+    # confinement root. ``realpath`` collapses ``..`` and symlinks so the
+    # containment check below cannot be fooled by traversal components.
+    candidate = text if os.path.isabs(text) else os.path.join(root, text)
+    resolved = os.path.realpath(os.path.abspath(candidate))
+    # Containment: the resolved path must be ``base`` itself or sit beneath it.
+    # ``commonpath`` raises ``ValueError`` for paths on different drives; treat
+    # that as an escape too.
+    try:
+        within = os.path.commonpath([base, resolved]) == base
+    except ValueError:
+        within = False
+    if not within:
+        raise file_error(
+            "The file path must stay inside the API data directory."
+        )
+    return resolved
+
+
+def guess_mime_type(filename: object) -> str | None:
+    """Best-effort MIME type for a filename, or ``None`` when unknown.
+
+    Uses only the filename extension via :mod:`mimetypes`; the file contents
+    are never read. Returns ``None`` rather than a guessed default so callers
+    can keep an explicit ``null``.
+    """
+    if filename is None:
+        return None
+    guessed, _ = mimetypes.guess_type(str(filename))
+    return guessed
 
 
 # ---------------------------------------------------------------------------

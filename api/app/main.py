@@ -22,6 +22,8 @@ from app.chats import router as chats_router
 from app.chats import users_router
 from app.config import settings
 from app.errors import ApiError, ErrorCode
+from app.media import chat_media_router
+from app.media import router as media_router
 from app.models import ErrorEnvelope, HealthData, SuccessEnvelope
 from app.telegram import manager as telegram_manager
 
@@ -147,6 +149,14 @@ def create_app() -> FastAPI:
                     "clear reactions, read receipts, and common chats."
                 ),
             },
+            {
+                "name": "media",
+                "description": (
+                    "Media handling: register a local file for upload, send "
+                    "media to a chat, inspect a message's attached media, and "
+                    "download media into a project-controlled path."
+                ),
+            },
         ],
     )
 
@@ -242,6 +252,11 @@ def create_app() -> FastAPI:
 
     app.include_router(chats_router, responses=COMMON_ERROR_RESPONSES)
     app.include_router(users_router, responses=COMMON_ERROR_RESPONSES)
+
+    # --- media upload / send / inspect / download routes -------------------
+
+    app.include_router(media_router, responses=COMMON_ERROR_RESPONSES)
+    app.include_router(chat_media_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 
