@@ -155,6 +155,14 @@ failure to a stable, secret-free error — resolution failures become
 `telegram_entity_not_found` (`404`), other faults go through
 `map_telegram_error`.
 
+`looks_like_user` is a small public helper that reports whether a resolved
+entity is a Telethon `User` (rather than a chat/channel) by inspecting its
+fields, not its concrete class, so the offline doubles keep working. The
+contacts surface uses it to reject a `user_ref` that resolves to a non-user
+peer. It has a known false-negative for a minimal "contactless" user (e.g. a
+deleted account with no name and no `bot` flag), which is acceptable for v1
+since such users carry no usable contact data.
+
 ### Telethon Error Mapping
 
 `map_telegram_error` maps Telethon and transport exceptions onto stable,

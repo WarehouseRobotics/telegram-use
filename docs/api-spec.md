@@ -329,6 +329,65 @@ Recommended endpoints:
 - `GET /contacts/{user_ref}/chat`: direct chat metadata.
 - `GET /contacts/recent-interactions`: recent direct-contact interactions.
 
+### Implemented: contacts and direct chats
+
+The contacts surface is implemented in `api/app/contacts.py` (router prefix
+`/contacts`) and the matching `list_contacts`/`search_contacts`/`add_contact`/
+`delete_contact`/`set_block`/`direct_chat`/`recent_interactions` methods on
+`TelegramClientManager`. All routes carry the `contacts` OpenAPI tag, require an
+authenticated session via `require_authorized`, and map every Telethon/transport
+fault through `map_telegram_error`. The contacts surface operates on **user
+peers only**: a `user_ref` that resolves to a group or channel yields
+`telegram_entity_not_found` (`404`) via the shared `looks_like_user` check, since
+there is no contact relationship, block state, or direct chat for a non-user
+peer. The phone number is never read or returned on any of these routes.
+
+- `GET /contacts` lists the account's saved contacts as `UserSummary` objects.
+  Telethon's high-level client has no `get_contacts` helper, so contacts are
+  fetched through the raw `contacts.GetContacts` request. Telegram returns the
+  full contact list in one call (it has no server-side contact pagination), so
+  `limit` (1-100, default 50) / `offset` pagination is applied client-side and
+  `meta.has_more` is computed by slicing one extra entry.
+- `GET /contacts/search` searches the users the account already knows — saved
+  contacts and prior correspondents — for a required `q` text query via the raw
+  `contacts.Search` request. `limit` (1-100, default 50) is passed upstream so
+  Telegram bounds the result set; only user peers are kept and `meta.count`
+  reports the match count.
+- `GET /contacts/recent-interactions` lists the account's most recent one-to-one
+  direct chats, newest first, as `UserSummary` objects. Group, supergroup, and
+  channel dialogs are excluded so the result is direct-contact conversations
+  only. `limit` (1-100, default 50) bounds the result; the dialog scan stops
+  early once `limit` direct chats are found and is capped overall so a
+  group-heavy account cannot make the scan unbounded.
+- `GET /contacts/{user_ref}/chat` resolves a `user_ref` and returns a
+  `DirectChat`: the resolved stable `user_id`, the normalized user peer as
+  `chat`, and `is_contact` (whether the user is a saved contact). The
+  one-to-one chat with a user *is* that user peer.
+
+The mutation endpoints below perform externally visible Telegram actions. Each
+returns a `ContactMutation` that names the action and carries the resolved
+stable user id so a CLI/skill can drive a human confirmation flow.
+
+- `POST /contacts` adds a user to the account's contacts and returns `201` with
+  a `ContactMutation` (`action: "contact_added"`). The body is an
+  `AddContactRequest`: `user_ref` (required) plus `first_name` (required,
+  1-256 chars — Telegram stores the contact under a name the account chooses)
+  and optional `last_name`. Both names are sanitized as short identity fields
+  before they cross into the action; unknown fields are rejected, and a
+  `first_name` empty after sanitization yields `validation_error` (`400`).
+- `DELETE /contacts/{user_ref}` removes a user from the account's contacts and
+  returns a `ContactMutation` (`action: "contact_deleted"`). This only deletes
+  the contact entry — it does not block the user or delete any conversation.
+- `POST /contacts/{user_ref}/block` blocks a user and returns a
+  `ContactMutation` (`action: "user_blocked"`);
+  `POST /contacts/{user_ref}/unblock` reverses it (`action: "user_unblocked"`).
+
+Response models `UserSummary`, `ContactMutation`, and `DirectChat`
+(`extra="allow"`) and the request model `AddContactRequest` (`extra="forbid"`)
+live in `api/app/models.py`. The summary models act as OpenAPI documentation
+aids; the `normalize.py` serializers remain the single source of truth for the
+user payload shape.
+
 ## Media
 
 Recommended endpoints:

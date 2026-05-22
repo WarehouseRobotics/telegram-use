@@ -606,13 +606,18 @@ def user_to_dict(user: object) -> dict[str, object] | None:
     }
 
 
-def _looks_like_user(entity: object) -> bool:
+def looks_like_user(entity: object) -> bool:
     """Return whether a chat-like object is really a Telethon ``User``.
 
     A ``User`` carries a ``first_name`` (or, for bots, a ``bot`` flag) and
     never a ``title``; a ``Chat``/``Channel`` is the inverse. Distinguishing
     by these fields rather than the concrete class keeps the offline test
     doubles working and tolerates partial objects.
+
+    Known limitation: a minimal "contactless" user — e.g. a deleted account
+    with ``first_name=None`` and no ``bot`` flag — has neither a user field
+    nor a title, so it is reported as *not* a user (false negative). This is
+    acceptable for v1: such users carry no usable contact/chat data anyway.
     """
     has_user_field = (
         getattr(entity, "first_name", None) is not None
@@ -620,6 +625,12 @@ def _looks_like_user(entity: object) -> bool:
     )
     has_no_title = getattr(entity, "title", None) is None
     return has_user_field and has_no_title
+
+
+# Backwards-compatible private alias. ``looks_like_user`` is the public name
+# (it is used cross-module by ``app.telegram``); the underscore form is kept
+# so existing in-module references keep working.
+_looks_like_user = looks_like_user
 
 
 def chat_to_dict(chat: object) -> dict[str, object] | None:

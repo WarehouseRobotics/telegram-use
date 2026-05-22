@@ -21,6 +21,7 @@ from app.accounts import router as accounts_router
 from app.chats import router as chats_router
 from app.chats import users_router
 from app.config import settings
+from app.contacts import router as contacts_router
 from app.errors import ApiError, ErrorCode
 from app.media import chat_media_router
 from app.media import router as media_router
@@ -157,6 +158,15 @@ def create_app() -> FastAPI:
                     "download media into a project-controlled path."
                 ),
             },
+            {
+                "name": "contacts",
+                "description": (
+                    "Contacts and direct chats: list and search contacts, "
+                    "add and delete a contact, block and unblock a user, "
+                    "inspect the direct chat with a user, and list recent "
+                    "direct-contact interactions."
+                ),
+            },
         ],
     )
 
@@ -257,6 +267,10 @@ def create_app() -> FastAPI:
 
     app.include_router(media_router, responses=COMMON_ERROR_RESPONSES)
     app.include_router(chat_media_router, responses=COMMON_ERROR_RESPONSES)
+
+    # --- contacts and direct-chat routes -----------------------------------
+
+    app.include_router(contacts_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 

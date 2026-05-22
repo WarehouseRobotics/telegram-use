@@ -37,6 +37,7 @@ class FakeUser:
         bot: bool = False,
         premium: bool = False,
         phone: str | None = "15555550123",
+        contact: bool = False,
     ) -> None:
         self.id = user_id
         self.username = username
@@ -47,6 +48,10 @@ class FakeUser:
         # Present on real Telethon users; the adapter must never read or
         # surface it. Kept here so tests can prove it does not leak.
         self.phone = phone
+        # ``contact`` mirrors Telethon's ``User.contact`` flag: true when the
+        # user is in the account's saved contacts. The direct-chat endpoint
+        # reads it for ``is_contact``.
+        self.contact = contact
 
 
 class FakeChat:
@@ -245,6 +250,30 @@ class FakeSentMessage:
             self.reply_to = None
 
 
+class FakeContacts:
+    """A minimal stand-in for a Telethon ``contacts.Contacts`` response.
+
+    The real ``contacts.GetContacts`` request resolves to a
+    ``contacts.Contacts`` object carrying the saved contacts on ``.users``;
+    the manager reads that attribute and tolerates a bare list too.
+    """
+
+    def __init__(self, users: list[object]) -> None:
+        self.users = users
+
+
+class FakeContactsFound:
+    """A minimal stand-in for a Telethon ``contacts.Found`` response.
+
+    The real ``contacts.Search`` people-search request resolves to a
+    ``contacts.Found`` object carrying matching users on ``.users``; the
+    manager reads that attribute and tolerates a bare list too.
+    """
+
+    def __init__(self, users: list[object]) -> None:
+        self.users = users
+
+
 class FakeTelethonClient:
     """In-memory Telethon client double.
 
@@ -279,6 +308,11 @@ class FakeTelethonClient:
         download_media_error: BaseException | None = None,
         downloaded_bytes: bytes | None = None,
         download_media_returns_none: bool = False,
+        contacts: list[object] | None = None,
+        search_users: list[object] | None = None,
+        get_contacts_error: BaseException | None = None,
+        contact_mutation_error: BaseException | None = None,
+        block_error: BaseException | None = None,
     ) -> None:
         self._authorized = authorized
         self._me = me if me is not None else FakeUser()
@@ -317,6 +351,17 @@ class FakeTelethonClient:
             downloaded_bytes if downloaded_bytes is not None else b"fake-bytes"
         )
         self._download_media_returns_none = download_media_returns_none
+        # Contacts fixtures. ``contacts`` is the saved-contact list the raw
+        # ``contacts.GetContacts`` request resolves to; ``search_users`` is the
+        # users the raw ``contacts.Search`` people-search request resolves to.
+        # Both requests, like contact-mutation and block requests, go through
+        # the callable client and are scripted to fail via the matching error
+        # kwargs.
+        self._contacts = contacts or []
+        self._search_users = search_users or []
+        self._get_contacts_error = get_contacts_error
+        self._contact_mutation_error = contact_mutation_error
+        self._block_error = block_error
         # Call counters / argument captures for assertions.
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -558,19 +603,47 @@ class FakeTelethonClient:
     async def __call__(self, request: object) -> object:
         """Stand-in for invoking a raw Telethon request.
 
-        The manager invokes two kinds of raw request through the callable
-        client: the common-chats request and the reaction request. The test
-        sentinels are plain dicts; this dispatches on a marker key so reaction
-        and common-chats paths can be scripted independently while staying
-        fully offline.
+        The manager invokes several kinds of raw request through the callable
+        client: the contacts-list (``contacts.GetContacts``) request, the
+        contacts-search (``contacts.Search``) request, the common-chats
+        request, the reaction request, contact add/delete requests, and
+        block/unblock requests. The test sentinels are plain dicts; this
+        dispatches on a marker key so each path can be scripted independently
+        while staying fully offline. Telethon's high-level client has no
+        ``get_contacts`` helper, so there is deliberately no such method here:
+        the contacts list and search go strictly through raw requests, exactly
+        as the real adapter does.
         """
         self.request_calls.append(request)
+        if isinstance(request, dict) and request.get("kind") == "get_contacts":
+            if self._get_contacts_error is not None:
+                raise self._get_contacts_error
+            # The real ``contacts.GetContacts`` resolves to a
+            # ``contacts.Contacts`` carrying ``.users``.
+            return FakeContacts(list(self._contacts))
+        if isinstance(request, dict) and request.get("kind") == "search_contacts":
+            if self._get_contacts_error is not None:
+                raise self._get_contacts_error
+            # The real ``contacts.Search`` resolves to a ``contacts.Found``
+            # carrying ``.users``.
+            return FakeContactsFound(list(self._search_users))
         if isinstance(request, dict) and request.get("kind") == "reaction":
             if self._reaction_error is not None:
                 raise self._reaction_error
             # The real ``SendReaction`` resolves to an ``Updates`` object; the
             # manager ignores the value, so any truthy object suffices.
             return object()
+        if isinstance(request, dict) and request.get("kind") == "contact":
+            if self._contact_mutation_error is not None:
+                raise self._contact_mutation_error
+            # The real ``AddContact``/``DeleteContacts`` resolve to ``Updates``;
+            # the manager ignores the value, so any truthy object suffices.
+            return object()
+        if isinstance(request, dict) and request.get("kind") == "block":
+            if self._block_error is not None:
+                raise self._block_error
+            # The real ``Block``/``Unblock`` resolve to a bare ``True``.
+            return True
         if self._common_chats_error is not None:
             raise self._common_chats_error
         return FakeCommonChats(list(self._common_chats))

@@ -46,10 +46,12 @@ from app.normalize import (
     confine_to_data_dir,
     file_error,
     guess_mime_type,
+    looks_like_user,
     media_to_dict,
     message_to_dict,
     resolve_entity,
     sanitize_filename,
+    user_to_dict,
 )
 from app.normalize import _safe_int
 from app.normalize import map_telegram_error as _safe_telegram_error
@@ -64,6 +66,8 @@ __all__ = [
     "ClientFactory",
     "CommonChatsRequestFactory",
     "ReactionRequestFactory",
+    "ContactRequestFactory",
+    "BlockRequestFactory",
     "manager",
     "sanitize_text",
     "me_to_safe_dict",
@@ -74,6 +78,14 @@ logger = logging.getLogger("telegram_client_api.telegram")
 # v1 single-account label. Kept as a constant so callers and tests share one
 # source of truth and multi-account routing can key off it later.
 DEFAULT_ACCOUNT = "default"
+
+# Hard ceiling on how many dialogs ``recent_interactions`` will scan through
+# ``iter_dialogs`` while looking for direct (user-peer) chats. The scan also
+# stops early once ``limit`` direct chats are found and uses a per-request
+# ceiling of ``limit * 10``; this constant caps that even for a large
+# ``limit`` so an account with thousands of group dialogs cannot make the
+# scan effectively unbounded.
+_RECENT_DIALOG_SCAN_CAP = 1000
 
 
 class TelegramClient(Protocol):
@@ -112,11 +124,35 @@ ClientFactory = Callable[[Settings], TelegramClient]
 # test suite injects a sentinel so it never needs Telethon's request classes.
 CommonChatsRequestFactory = Callable[[object, int], object]
 
+# A factory builds the Telethon ``contacts.GetContacts`` request used to fetch
+# the saved-contact list. Telethon's high-level client has no ``get_contacts``
+# helper, so contacts are fetched through this raw request. The real factory
+# imports Telethon lazily; the offline test suite injects a sentinel.
+GetContactsRequestFactory = Callable[[], object]
+
+# A factory builds the Telethon ``contacts.Search`` people-search request for a
+# query and an upstream ``limit``. The real factory imports Telethon lazily; the
+# offline test suite injects a sentinel.
+SearchContactsRequestFactory = Callable[[str, int], object]
+
 # A factory builds the Telethon ``messages.SendReaction`` request for a
 # resolved chat entity, message id, and optional emoji (``None`` clears the
 # reaction). The real factory imports Telethon lazily; the offline test suite
 # injects a sentinel so reaction tests never need Telethon's request classes.
 ReactionRequestFactory = Callable[[object, int, str | None, bool], object]
+
+# A factory builds either the Telethon ``contacts.AddContact`` or
+# ``contacts.DeleteContacts`` request. ``action`` is ``"add"`` or ``"delete"``;
+# for ``"add"`` the first/last name kwargs are honored, for ``"delete"`` they
+# are ignored. The real factory imports Telethon lazily; the offline test suite
+# injects a sentinel so contact-mutation tests never need Telethon's request
+# classes.
+ContactRequestFactory = Callable[..., object]
+
+# A factory builds the Telethon ``contacts.Block`` / ``contacts.Unblock``
+# request for a resolved user entity. ``block`` selects which one. The real
+# factory imports Telethon lazily; the offline test suite injects a sentinel.
+BlockRequestFactory = Callable[[object, bool], object]
 
 
 def _build_common_chats_request(user: object, limit: int) -> object:
@@ -129,6 +165,35 @@ def _build_common_chats_request(user: object, limit: int) -> object:
     from telethon.tl.functions.messages import GetCommonChatsRequest
 
     return GetCommonChatsRequest(user_id=user, max_id=0, limit=limit)
+
+
+def _build_get_contacts_request() -> object:
+    """Construct a real Telethon ``contacts.GetContacts`` request.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    Telethon's high-level ``TelegramClient`` has no ``get_contacts`` helper, so
+    the saved-contact list is fetched through this raw request. ``hash=0``
+    requests the full, uncached list; the response is a ``contacts.Contacts``
+    carrying ``.users``.
+    """
+    from telethon.tl.functions.contacts import GetContactsRequest
+
+    return GetContactsRequest(hash=0)
+
+
+def _build_search_contacts_request(query: str, limit: int) -> object:
+    """Construct a real Telethon ``contacts.Search`` request.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    ``limit`` is passed upstream so Telegram returns a bounded result set
+    rather than the manager over-fetching and slicing client-side. The
+    response is a ``contacts.Found`` carrying ``.users``.
+    """
+    from telethon.tl.functions.contacts import SearchRequest
+
+    return SearchRequest(q=query, limit=limit)
 
 
 def _build_reaction_request(
@@ -148,6 +213,55 @@ def _build_reaction_request(
     return SendReactionRequest(
         peer=peer, msg_id=message_id, reaction=reaction, big=big
     )
+
+
+def _build_contact_request(
+    action: str,
+    user: object,
+    *,
+    first_name: str = "",
+    last_name: str = "",
+) -> object:
+    """Construct a real Telethon contact add/delete request.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    ``action`` of ``"add"`` builds an ``AddContactRequest`` (storing the
+    contact under the supplied name); ``"delete"`` builds a
+    ``DeleteContactsRequest`` for the single resolved user.
+    """
+    from telethon.tl.functions.contacts import (
+        AddContactRequest,
+        DeleteContactsRequest,
+    )
+
+    if action == "add":
+        # ``phone`` is intentionally empty: the target is already a resolved
+        # ``InputUser`` (the caller resolves ``user_ref`` via ``resolve_entity``
+        # before building this request), so Telegram identifies the contact
+        # from ``id`` and does not need a phone number. ``AddContact`` accepts
+        # an empty phone in that case.
+        return AddContactRequest(
+            id=user,
+            first_name=first_name,
+            last_name=last_name,
+            phone="",
+        )
+    return DeleteContactsRequest(id=[user])
+
+
+def _build_block_request(user: object, block: bool) -> object:
+    """Construct a real Telethon ``contacts.Block`` / ``Unblock`` request.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    ``block`` selects blocking; otherwise the user is unblocked.
+    """
+    from telethon.tl.functions.contacts import BlockRequest, UnblockRequest
+
+    if block:
+        return BlockRequest(id=user)
+    return UnblockRequest(id=user)
 
 
 def _build_telethon_client(cfg: Settings) -> TelegramClient:
@@ -214,16 +328,30 @@ class TelegramClientManager:
             _build_common_chats_request
         ),
         reaction_request: ReactionRequestFactory = _build_reaction_request,
+        get_contacts_request: GetContactsRequestFactory = (
+            _build_get_contacts_request
+        ),
+        search_contacts_request: SearchContactsRequestFactory = (
+            _build_search_contacts_request
+        ),
+        contact_request: ContactRequestFactory = _build_contact_request,
+        block_request: BlockRequestFactory = _build_block_request,
     ) -> None:
         # ``client_factory`` is injectable so the offline test suite can
         # substitute a mock without importing or contacting Telethon.
-        # ``common_chats_request`` and ``reaction_request`` are likewise
-        # injectable so common-chats and reaction tests need not construct real
-        # Telethon request objects.
+        # ``common_chats_request``, ``reaction_request``,
+        # ``get_contacts_request``, ``search_contacts_request``,
+        # ``contact_request``, and ``block_request`` are likewise injectable so
+        # common-chats, reaction, contacts-listing/search, and contact-mutation
+        # tests need not construct real Telethon request objects.
         self._settings = settings if settings is not None else default_settings
         self._client_factory = client_factory
         self._common_chats_request = common_chats_request
         self._reaction_request = reaction_request
+        self._get_contacts_request = get_contacts_request
+        self._search_contacts_request = search_contacts_request
+        self._contact_request = contact_request
+        self._block_request = block_request
         self._accounts: dict[str, _AccountClient] = {}
 
     # --- account routing ---------------------------------------------------
@@ -957,6 +1085,272 @@ class TelegramClientManager:
 
         chats = await self._run_telegram(account, "common chats", _fetch())
         return [c for c in (chat_to_dict(x) for x in chats) if c]
+
+    # --- contacts and direct chats -----------------------------------------
+    #
+    # The contacts surface lists/searches the account's contacts, adds and
+    # deletes a contact, blocks/unblocks a user, inspects the direct chat with
+    # a contact, and lists recent direct-contact interactions. Every method
+    # requires an authenticated session and maps Telethon/transport faults to
+    # safe `ApiError`s. The mutations resolve their target through the shared
+    # `resolve_entity` helper, sanitize any agent-supplied name before it
+    # crosses into the action, and return a dict that names the action and
+    # carries the stable user id so a CLI/skill confirmation flow can use it.
+
+    @staticmethod
+    def _user_dict_or_404(entity: object) -> dict[str, object]:
+        """Serialize an entity as a user, raising a safe 404 when it is not one.
+
+        Contacts endpoints operate on user peers only. A reference that
+        resolves to a chat or channel — anything :func:`looks_like_user`
+        rejects — is surfaced as ``telegram_entity_not_found`` rather than a
+        confusing partial payload, since there is no contact relationship,
+        block state, or direct chat for a non-user peer.
+        """
+        user = user_to_dict(entity) if looks_like_user(entity) else None
+        if user is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested Telegram user could not be found.",
+                status_code=404,
+            )
+        return user
+
+    async def list_contacts(
+        self,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """List the account's contacts as normalized user dicts.
+
+        Telethon's high-level ``TelegramClient`` has no ``get_contacts``
+        helper, so the saved-contact list is fetched through the raw
+        ``contacts.GetContacts`` request, built by the injectable
+        :func:`_get_contacts_request` factory so the offline test suite can
+        substitute a sentinel without importing Telethon. That request returns
+        the full contact list in one call (Telegram has no server-side contact
+        pagination), so pagination is applied client-side here: the page is
+        sliced from the full list and ``has_more`` reflects whether more
+        contacts exist beyond it.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> list[object]:
+            request = self._get_contacts_request()
+            result = await client(request)
+            # The real response is a ``contacts.Contacts`` carrying ``.users``;
+            # tolerate a bare list so the test double can stay minimal.
+            users = getattr(result, "users", result)
+            return list(users or [])
+
+        contacts = await self._run_telegram(
+            account, "list contacts", _fetch()
+        )
+        window = contacts[offset : offset + limit + 1]
+        has_more = len(window) > limit
+        page = window[:limit]
+        return [u for u in (user_to_dict(c) for c in page) if u], has_more
+
+    async def search_contacts(
+        self,
+        query: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """Search known contacts and users for ``query``.
+
+        Issues Telethon's raw ``contacts.Search`` people-search request,
+        which returns users the account already knows (contacts and prior
+        correspondents) that match the query. The request object is built by
+        the injectable :func:`_search_contacts_request` factory so the offline
+        test suite can substitute a sentinel without importing Telethon.
+        ``limit`` is passed upstream so Telegram returns a bounded result set
+        rather than over-fetching and slicing client-side. Only user peers are
+        kept; chats/channels surfaced by the search are dropped so the
+        contacts surface stays user-only.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> list[object]:
+            request = self._search_contacts_request(query, limit)
+            result = await client(request)
+            # The real ``contacts.Search`` response is a ``contacts.Found``
+            # carrying ``.users``; tolerate a bare list so the offline double
+            # can stay minimal.
+            users = getattr(result, "users", result)
+            return list(users or [])
+
+        found = await self._run_telegram(
+            account, "search contacts", _fetch()
+        )
+        # Telegram already bounds the result by ``limit``; the trailing slice
+        # is a defensive cap in case the upstream returns extras.
+        serialized = [u for u in (user_to_dict(x) for x in found) if u]
+        return serialized[:limit]
+
+    async def add_contact(
+        self,
+        user_ref: str,
+        first_name: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        last_name: str | None = None,
+    ) -> dict[str, object]:
+        """Add a user to the account's contacts.
+
+        ``user_ref`` is resolved to a user entity; ``first_name`` /
+        ``last_name`` are agent-supplied and sanitized as short identity
+        fields before they cross into the Telegram action. A non-user
+        reference is rejected as ``telegram_entity_not_found``. Returns a
+        normalized result naming the action.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, user_ref)
+        existing = self._user_dict_or_404(entity)
+        clean_first = sanitize_text(first_name) or ""
+        if not clean_first:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Contact first name is empty after sanitization.",
+                status_code=400,
+            )
+        clean_last = sanitize_text(last_name) or "" if last_name else ""
+
+        async def _add() -> object:
+            request = self._contact_request(
+                "add",
+                entity,
+                first_name=clean_first,
+                last_name=clean_last,
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "add contact", _add())
+        return {
+            "action": "contact_added",
+            "user_id": existing.get("id"),
+            "user": existing,
+        }
+
+    async def delete_contact(
+        self, user_ref: str, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Remove a user from the account's contacts.
+
+        ``user_ref`` is resolved to a user entity; a non-user reference is
+        rejected as ``telegram_entity_not_found``. This does not block the
+        user or delete any conversation — it only removes the contact entry.
+        Returns a normalized result naming the action.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, user_ref)
+        existing = self._user_dict_or_404(entity)
+
+        async def _delete() -> object:
+            request = self._contact_request("delete", entity)
+            return await client(request)
+
+        await self._run_telegram(account, "delete contact", _delete())
+        return {
+            "action": "contact_deleted",
+            "user_id": existing.get("id"),
+            "user": existing,
+        }
+
+    async def set_block(
+        self,
+        user_ref: str,
+        block: bool,
+        account: str = DEFAULT_ACCOUNT,
+    ) -> dict[str, object]:
+        """Block or unblock a user.
+
+        ``user_ref`` is resolved to a user entity; a non-user reference is
+        rejected as ``telegram_entity_not_found``. ``block`` selects the
+        direction. Returns a normalized result naming the action
+        (``user_blocked`` / ``user_unblocked``).
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, user_ref)
+        existing = self._user_dict_or_404(entity)
+
+        async def _set() -> object:
+            request = self._block_request(entity, block)
+            return await client(request)
+
+        what = "block user" if block else "unblock user"
+        await self._run_telegram(account, what, _set())
+        return {
+            "action": "user_blocked" if block else "user_unblocked",
+            "user_id": existing.get("id"),
+            "user": existing,
+        }
+
+    async def direct_chat(
+        self, user_ref: str, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Return metadata for the direct chat with a user.
+
+        The one-to-one chat between the account and a user *is* that user
+        peer, so this resolves ``user_ref`` to a user entity and returns its
+        normalized form. A non-user reference is rejected as
+        ``telegram_entity_not_found``. ``is_contact`` reflects whether
+        Telethon marked the resolved user as a saved contact.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, user_ref)
+        user = self._user_dict_or_404(entity)
+        return {
+            "user_id": user.get("id"),
+            "chat": user,
+            "is_contact": bool(getattr(entity, "contact", False)),
+        }
+
+    async def recent_interactions(
+        self,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """List the account's most recent one-to-one direct-chat interactions.
+
+        Walks the account's dialogs newest-first and keeps only the private
+        (user-peer) ones, up to ``limit``. Group, supergroup, and channel
+        dialogs are skipped so the result is the recent direct-contact
+        conversations only. The async iteration stops as soon as ``limit``
+        direct chats have been collected, so the whole dialog list is never
+        drained — and ``iter_dialogs`` is also given a bounded ceiling
+        (``_RECENT_DIALOG_SCAN_CAP``) so a chat list that is overwhelmingly
+        non-private cannot make the scan unbounded either.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> list[dict[str, object]]:
+            # Filter while iterating and stop early: do NOT collect every
+            # dialog before filtering. The iter_dialogs ceiling is a generous
+            # multiple of ``limit`` so a page can still be filled when many
+            # dialogs are groups/channels, but caps a pathological scan.
+            scan_cap = min(limit * 10, _RECENT_DIALOG_SCAN_CAP)
+            interactions: list[dict[str, object]] = []
+            async for dialog in client.iter_dialogs(limit=scan_cap):
+                entity = getattr(dialog, "entity", dialog)
+                # Keep only private (user-peer) dialogs; chats/channels skip.
+                if not looks_like_user(entity):
+                    continue
+                user = user_to_dict(entity)
+                if user is None:
+                    continue
+                interactions.append(user)
+                if len(interactions) >= limit:
+                    break
+            return interactions
+
+        return await self._run_telegram(
+            account, "recent interactions", _fetch()
+        )
 
     # --- media: upload, send, inspect, download ----------------------------
     #

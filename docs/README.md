@@ -32,8 +32,11 @@ build the project from the current skeleton without guessing behavior.
   routers (`/chats`, `/users/{user_ref}/common-chats`).
 - `api/app/media.py`: media upload-registration, send, inspect, and download
   routers (`/media`, `/chats/{chat_ref}/media`).
+- `api/app/contacts.py`: contacts and direct-chat router — list/search contacts,
+  add/delete a contact, block/unblock a user, direct-chat metadata, and recent
+  direct-contact interactions (`/contacts`).
 - `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
-  the client manager, the account endpoints, and the chat/message/media
+  the client manager, the account endpoints, and the chat/message/media/contacts
   endpoints.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
