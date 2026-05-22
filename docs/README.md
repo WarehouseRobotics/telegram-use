@@ -23,7 +23,7 @@ build the project from the current skeleton without guessing behavior.
 - `docker-compose.yml`: local Docker Compose service definition.
 - `skill/telegram-usage/`: installable agent skill and CLI wrapper.
 - `skill/telegram-usage/scripts/telegram-cli.sh`: host-side CLI wrapper.
-- `install-skill.sh`: host installer for copying the skill into a project or
+- `install-skill.sh`: host installer for linking the skill into a project or
   user-level agent directory.
 - `data/`: bind-mounted session storage, ignored except for `.gitkeep`.
 

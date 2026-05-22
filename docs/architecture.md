@@ -94,7 +94,7 @@ session string must avoid echoing it back and must redact it in errors/logs.
 
 ## Skill Installation Flow
 
-`install-skill.sh` should copy `skill/telegram-usage/` into the target agent
+`install-skill.sh` should link `skill/telegram-usage/` into the target agent
 skill directory. It should detect `.codex` and `.claude` directories when
 installing into a project, support user-level installation, preserve executable
 bits for scripts, and print the installed location.

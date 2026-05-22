@@ -55,7 +55,7 @@ Do not run host-side `uv` as the normal workflow for this project.
   - Missing files or unwritable paths exit with code `4`.
   - JSON mode prints parseable JSON with no extra prose.
 - Skill and installer:
-  - `install-skill.sh` copies only the skill directory.
+  - `install-skill.sh` links only the skill directory.
   - Script executable permissions are preserved.
   - Local secrets and session files are never copied.
 
