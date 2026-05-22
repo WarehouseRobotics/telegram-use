@@ -23,7 +23,9 @@ build the project from the current skeleton without guessing behavior.
 - `api/app/models.py`: typed response envelope, pagination, and OpenAPI models.
 - `api/app/errors.py`: structured error model, stable error codes, `ApiError`.
 - `api/app/telegram.py`: `TelegramClientManager` — Telethon client lifecycle,
-  session handling, auth state, and safe Telethon error mapping.
+  session handling, and auth state.
+- `api/app/normalize.py`: shared sanitization, entity-reference parsing and
+  resolution, Telethon error mapping, and entity serializers.
 - `api/app/accounts.py`: account lifecycle and identity router (`/accounts`).
 - `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
   the client manager, and the account endpoints.

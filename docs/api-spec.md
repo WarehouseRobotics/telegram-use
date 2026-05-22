@@ -198,6 +198,14 @@ Use `chat_ref` and `user_ref` to mean an ID, username, invite link, phone
 number, or other Telethon-resolvable reference. Responses must include resolved
 stable IDs where available.
 
+Reference parsing and resolution are centralized in `api/app/normalize.py`.
+`parse_entity_ref` classifies a raw token into an `EntityRef` of kind `id`,
+`username`, `invite_link`, `phone`, or `me` (the `me` / `self` self-reference);
+an unparseable token raises `validation_error` (`400`) without echoing the raw
+token. `resolve_entity` resolves the parsed token against the Telethon client
+and maps a resolution failure to `telegram_entity_not_found` (`404`). Route
+handlers should use these helpers rather than re-implementing ref handling.
+
 ## Messages
 
 Recommended endpoints:
@@ -261,23 +269,32 @@ Recommended endpoints:
 - `PUT /chats/{chat_ref}/draft`: save draft.
 - `DELETE /chats/{chat_ref}/draft`: clear draft.
 
-## Sanitization
+## Sanitization and Serialization
 
-Every text field controlled by Telegram users should be returned in a sanitized
-form suitable for an LLM tool result. Sanitization should preserve useful
-content while neutralizing obvious prompt-injection framing.
+Every text field controlled by Telegram users is returned in a sanitized form
+suitable for an LLM tool result. Sanitization preserves useful content while
+neutralizing obvious prompt-injection framing. The shared implementation lives
+in `api/app/normalize.py`; route handlers must serialize Telethon objects
+through it rather than building dicts by hand.
 
-At minimum, sanitize:
+`sanitize_text` strips control characters and length-caps the value (256 chars
+for short identity fields, 4096 for free text with `multiline=True`), returning
+`null` for empty input. `sanitize_filename` reduces a document name to a
+path-free basename, stripping directory components and `..`. These cover at
+minimum:
 
 - Message text and captions.
 - Chat titles and user display names.
 - Usernames and bios/about text.
 - Filenames and document attributes.
-- Forwarded headers and quoted text.
+- Forwarded headers (origin name, post author).
 - Poll/question text and option labels.
 
-Prefer adding metadata such as `"sanitized": true` or using field names that make
-the trust boundary clear.
+The serializers `user_to_dict`, `chat_to_dict`, `message_to_dict`,
+`media_to_dict`, `forward_to_dict`, and `me_to_safe_dict` produce JSON-safe
+dicts that each carry a `"sanitized": true` marker making the trust boundary
+explicit. Phone numbers are never read or returned, even when present on the
+underlying Telethon object.
 
 ## OpenAPI
 

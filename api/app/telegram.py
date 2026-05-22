@@ -19,6 +19,12 @@ session string, an authorization code, a password, or a phone number in any
 error message, log line, or response payload. The Telethon client object is
 constructed lazily and the session credentials are only ever passed straight
 into Telethon.
+
+Normalization, entity resolution, and sanitization helpers live in the shared
+:mod:`app.normalize` module so every later API slice reuses one implementation.
+``_safe_telegram_error``, ``sanitize_text``, and ``me_to_safe_dict`` are
+re-exported here as thin aliases for backward compatibility with existing
+imports.
 """
 
 from __future__ import annotations
@@ -34,6 +40,20 @@ from app.errors import (
     config_invalid_error,
     credentials_missing_error,
 )
+from app.normalize import map_telegram_error as _safe_telegram_error
+from app.normalize import me_to_safe_dict, sanitize_text
+
+# Re-exported so existing call sites and tests can keep importing these names
+# from ``app.telegram``; the implementations now live in ``app.normalize``.
+__all__ = [
+    "DEFAULT_ACCOUNT",
+    "TelegramClient",
+    "TelegramClientManager",
+    "ClientFactory",
+    "manager",
+    "sanitize_text",
+    "me_to_safe_dict",
+]
 
 logger = logging.getLogger("telegram_client_api.telegram")
 
@@ -87,130 +107,6 @@ def _build_telethon_client(cfg: Settings) -> TelegramClient:
         session = cfg.session_path
 
     return _RealTelegramClient(session, cfg.app_id, cfg.api_hash)
-
-
-def _safe_telegram_error(exc: BaseException) -> ApiError:
-    """Map an arbitrary Telethon/transport exception to a safe ``ApiError``.
-
-    The original exception is never surfaced to the caller because Telethon
-    messages can embed phone numbers, session details, or request payloads.
-    The exception type name is used to choose a stable code; the human message
-    is fixed text. Callers log the original separately if needed.
-    """
-    name = type(exc).__name__
-
-    # FloodWaitError carries a numeric `.seconds` cooldown — safe to surface.
-    if name == "FloodWaitError":
-        seconds = getattr(exc, "seconds", None)
-        details: dict[str, object] = {}
-        # Telethon reports `seconds` as an int, but accept any numeric value so
-        # a float cooldown is not silently dropped. `bool` is excluded since it
-        # is a numeric subclass but never a meaningful cooldown.
-        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
-            details["retry_after_seconds"] = seconds
-        return ApiError(
-            ErrorCode.telegram_flood_wait,
-            "Telegram rate limit hit. Retry after the cooldown in details.",
-            status_code=429,
-            details=details,
-        )
-
-    # Unauthorized / auth-key problems: the session is not (or no longer) valid.
-    if name in {
-        "AuthKeyError",
-        "AuthKeyUnregisteredError",
-        "AuthKeyDuplicatedError",
-        "SessionRevokedError",
-        "SessionExpiredError",
-        "UnauthorizedError",
-    }:
-        return ApiError(
-            ErrorCode.telegram_unauthorized,
-            "Telegram rejected the session. Re-authenticate the account.",
-            status_code=401,
-        )
-
-    # Permission problems on an operation.
-    if name in {"ChatAdminRequiredError", "ChatWriteForbiddenError"}:
-        return ApiError(
-            ErrorCode.telegram_permission_denied,
-            "The account lacks permission for this Telegram operation.",
-            status_code=403,
-        )
-
-    # Unresolvable entity: an unknown username or an invalid peer/username.
-    if name in {
-        "UsernameNotOccupiedError",
-        "UsernameInvalidError",
-        "PeerIdInvalidError",
-    }:
-        return ApiError(
-            ErrorCode.telegram_entity_not_found,
-            "The requested Telegram entity could not be found.",
-            status_code=404,
-        )
-
-    # Connection/transport failures — keep generic, no transport detail leaked.
-    if isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError)):
-        return ApiError(
-            ErrorCode.telegram_error,
-            "Could not reach Telegram. The connection failed; try again.",
-            status_code=502,
-        )
-
-    # Anything else: a generic, non-leaking Telegram error.
-    return ApiError(
-        ErrorCode.telegram_error,
-        "A Telegram operation failed.",
-        status_code=502,
-    )
-
-
-def sanitize_text(value: object) -> str | None:
-    """Return Telegram user-controlled text in a form safe for an LLM tool.
-
-    Display names, usernames and similar fields are attacker-controlled. This
-    neutralizes obvious prompt-injection framing while keeping the content
-    readable: control characters are stripped and the value is length-capped.
-    The trust boundary is made explicit by the ``sanitized`` flag on the model
-    that carries the result.
-    """
-    if value is None:
-        return None
-    text = str(value)
-    # Drop control characters (including newlines) that could be used to forge
-    # tool/assistant turns; keep ordinary printable text.
-    cleaned = "".join(ch for ch in text if ch == " " or ch.isprintable())
-    cleaned = cleaned.strip()
-    if len(cleaned) > 256:
-        cleaned = cleaned[:256] + "..."
-    return cleaned or None
-
-
-def me_to_safe_dict(me: object) -> dict[str, object]:
-    """Normalize a Telethon ``User`` (own account) into a safe dict.
-
-    Only non-sensitive identity fields are kept. The phone number is
-    intentionally never read or returned. Text fields are sanitized.
-    """
-    user_id = getattr(me, "id", None)
-    if not isinstance(user_id, int):
-        # A client that reports authorized must yield a real user; treat a
-        # malformed object as a Telegram-side failure rather than crashing.
-        raise ApiError(
-            ErrorCode.telegram_error,
-            "Telegram returned an unexpected account object.",
-            status_code=502,
-        )
-    return {
-        "id": user_id,
-        "username": sanitize_text(getattr(me, "username", None)),
-        "first_name": sanitize_text(getattr(me, "first_name", None)),
-        "last_name": sanitize_text(getattr(me, "last_name", None)),
-        "is_bot": bool(getattr(me, "bot", False)),
-        "is_premium": bool(getattr(me, "premium", False)),
-        "sanitized": True,
-    }
 
 
 class _AccountClient:

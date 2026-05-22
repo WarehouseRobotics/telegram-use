@@ -1,0 +1,711 @@
+"""Shared Telegram normalization, entity resolution, and sanitization.
+
+This module is the single source of truth for turning Telethon objects and
+user-controlled references into the safe, JSON-serializable shapes the API
+returns. Every later slice (chats, messages, media, contacts, ...) imports
+from here so the trust boundary and serialization contract stay consistent.
+
+It provides three groups of helpers:
+
+* **Sanitization** — :func:`sanitize_text` and :func:`sanitize_filename`
+  neutralize prompt-injection framing in attacker-controlled text. All
+  Telegram user-controlled content (message text, captions, names, titles,
+  bios, usernames, filenames, forwarded headers, poll labels) must pass
+  through these before reaching a response.
+* **Entity resolution** — :func:`parse_entity_ref` classifies a ``chat_ref`` /
+  ``user_ref`` string into an :class:`EntityRef` (numeric id, username, invite
+  link, phone number, or the ``me`` self-reference), and
+  :func:`resolve_entity` resolves it against a Telethon client, mapping every
+  failure to a stable, secret-free :class:`~app.errors.ApiError`.
+* **Serialization** — :func:`user_to_dict`, :func:`chat_to_dict`,
+  :func:`message_to_dict`, :func:`media_to_dict`, and
+  :func:`forward_to_dict` normalize Telethon entities into safe dicts with a
+  ``sanitized: true`` marker.
+
+Safety contract: this module never returns, logs, or embeds the API hash, a
+session string, an authorization code, a password, or a phone number in any
+response payload. Phone numbers present on Telethon ``User`` objects are
+intentionally never read into a serialized result.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol
+
+from app.errors import ApiError, ErrorCode
+
+logger = logging.getLogger("telegram_client_api.normalize")
+
+# --- length caps ------------------------------------------------------------
+# Short identity fields (usernames, names, titles) get a tight cap; longer
+# free-text fields (message bodies, captions, bios) get a roomier one so
+# useful content survives while still bounding the payload.
+_SHORT_TEXT_CAP = 256
+_LONG_TEXT_CAP = 4096
+_FILENAME_CAP = 255
+_ELLIPSIS = "..."
+
+
+# ---------------------------------------------------------------------------
+# Sanitization
+# ---------------------------------------------------------------------------
+
+
+def _strip_control_chars(text: str, *, keep_newlines: bool) -> str:
+    """Remove control characters that could forge tool/assistant turns.
+
+    Ordinary printable text is preserved. When ``keep_newlines`` is set a
+    single ``\\n`` is kept (collapsed from any run of vertical whitespace) so
+    multi-line message bodies stay readable; otherwise every control character
+    including newlines is dropped.
+    """
+    out: list[str] = []
+    for ch in text:
+        if ch == " " or ch.isprintable():
+            out.append(ch)
+        elif keep_newlines and ch in "\r\n":
+            out.append("\n")
+        # else: drop the control character entirely.
+    cleaned = "".join(out)
+    if keep_newlines:
+        # Collapse runs of newlines so a flood of blank lines cannot be used to
+        # visually push framing; keep at most two consecutive newlines.
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        # Trim trailing spaces on each line without touching interior content.
+        cleaned = "\n".join(line.rstrip() for line in cleaned.split("\n"))
+    return cleaned
+
+
+def _cap(text: str, limit: int) -> str:
+    """Length-cap ``text``, appending an ellipsis when truncated."""
+    if len(text) > limit:
+        return text[:limit] + _ELLIPSIS
+    return text
+
+
+def sanitize_text(
+    value: object,
+    *,
+    multiline: bool = False,
+    limit: int | None = None,
+) -> str | None:
+    """Return Telegram user-controlled text in a form safe for an LLM tool.
+
+    Names, usernames, titles, message bodies and similar fields are
+    attacker-controlled. This neutralizes obvious prompt-injection framing
+    while keeping the content readable: control characters are stripped and
+    the value is length-capped. The trust boundary is made explicit by the
+    ``sanitized`` flag on the model/dict that carries the result.
+
+    By default the value is treated as a short single-line field (newlines
+    removed, capped at 256 chars). Pass ``multiline=True`` for free-text
+    fields such as message bodies, captions, and bios: newlines are preserved
+    but normalized, and the cap is raised to 4096 chars. ``limit`` overrides
+    the cap explicitly.
+
+    Returns ``None`` for a ``None`` input or for text that is empty after
+    cleaning, so callers can keep a clear ``null`` for unset fields.
+    """
+    if value is None:
+        return None
+    text = str(value)
+    cleaned = _strip_control_chars(text, keep_newlines=multiline)
+    cleaned = cleaned.strip()
+    cap = limit if limit is not None else (_LONG_TEXT_CAP if multiline else _SHORT_TEXT_CAP)
+    cleaned = _cap(cleaned, cap)
+    return cleaned or None
+
+
+def sanitize_filename(value: object) -> str | None:
+    """Return a Telegram-supplied filename in a safe, path-free form.
+
+    Document filenames are attacker-controlled and may contain path
+    separators, parent-directory components, control characters, or
+    prompt-injection framing. This reduces the value to a bare basename:
+    directory components and ``..`` are stripped, control characters are
+    removed, and the result is length-capped. It never produces an absolute
+    path or a path that escapes a directory. Returns ``None`` when nothing
+    safe remains (callers should fall back to a generated name).
+    """
+    if value is None:
+        return None
+    text = str(value)
+    # Take the basename: drop everything up to the last separator of either
+    # platform so a Windows-style path cannot smuggle directories through.
+    base = re.split(r"[\\/]", text)[-1]
+    base = _strip_control_chars(base, keep_newlines=False).strip()
+    # Reject pure-traversal / empty names outright.
+    if base in ("", ".", ".."):
+        return None
+    base = _cap(base, _FILENAME_CAP)
+    return base or None
+
+
+# ---------------------------------------------------------------------------
+# Entity reference parsing and resolution
+# ---------------------------------------------------------------------------
+
+
+class EntityRefKind(str, Enum):
+    """Classification of a user-supplied ``chat_ref`` / ``user_ref`` token."""
+
+    id = "id"
+    username = "username"
+    invite_link = "invite_link"
+    phone = "phone"
+    me = "me"
+
+
+@dataclass(frozen=True)
+class EntityRef:
+    """A parsed, classified reference to a Telegram entity.
+
+    ``kind`` records how the raw token was interpreted; ``value`` is the
+    normalized form to hand to Telethon. For ``id`` the value is a string of
+    the integer; for ``username`` it is the bare username without ``@``; for
+    ``invite_link`` it is the full ``t.me`` URL; for ``phone`` it is the
+    digits with a leading ``+``; for ``me`` the value is ``"me"``.
+    """
+
+    kind: EntityRefKind
+    value: str
+    raw: str
+
+    @property
+    def as_int(self) -> int | None:
+        """Return the numeric id when ``kind`` is :attr:`EntityRefKind.id`."""
+        if self.kind is EntityRefKind.id:
+            try:
+                return int(self.value)
+            except ValueError:  # pragma: no cover - value is validated on parse
+                return None
+        return None
+
+
+# A username: 5-32 chars, letters/digits/underscore, must start with a letter.
+# Telegram's own rule; applied after stripping a leading ``@``.
+_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+# An invite-link / public-link host. ``t.me`` and the legacy ``telegram.me``
+# / ``telegram.dog`` hosts, with or without a scheme and ``www.`` prefix.
+_TME_HOST_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:t(?:elegram)?\.me|telegram\.dog)/(.+)$",
+    re.IGNORECASE,
+)
+
+# A phone number: optional leading ``+``, then 7-15 digits (E.164 bound).
+_PHONE_RE = re.compile(r"^\+?\d{7,15}$")
+
+
+def parse_entity_ref(raw: object) -> EntityRef:
+    """Classify a raw ``chat_ref`` / ``user_ref`` token into an :class:`EntityRef`.
+
+    Recognizes, in order:
+
+    * the literal ``me`` / ``self`` self-reference;
+    * a numeric id (optionally negative, for channels/supergroups);
+    * a ``t.me`` invite link (``+hash`` / ``joinchat/hash``) or public link;
+    * an ``@username`` or bare username;
+    * a phone number.
+
+    Raises :class:`~app.errors.ApiError` (``validation_error``, 400) when the
+    token is empty or matches none of the supported forms. The raw token is
+    not echoed in the error message because a phone number could appear there.
+    """
+    if raw is None:
+        raise ApiError(
+            ErrorCode.validation_error,
+            "An entity reference is required.",
+            status_code=400,
+        )
+    token = str(raw).strip()
+    if not token:
+        raise ApiError(
+            ErrorCode.validation_error,
+            "An entity reference must not be empty.",
+            status_code=400,
+        )
+
+    lowered = token.lower()
+    if lowered in ("me", "self"):
+        return EntityRef(EntityRefKind.me, "me", token)
+
+    # Numeric id (channels/supergroups can be negative).
+    if re.fullmatch(r"-?\d+", token):
+        return EntityRef(EntityRefKind.id, token, token)
+
+    # t.me / telegram.me link. Distinguish a private invite link (``+hash`` or
+    # ``joinchat/hash``) from a plain public-username link.
+    host_match = _TME_HOST_RE.match(token)
+    if host_match:
+        path = host_match.group(1).strip().strip("/")
+        if not path:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "The Telegram link is missing a username or invite hash.",
+                status_code=400,
+            )
+        if path.startswith("+") or path.lower().startswith("joinchat/"):
+            return EntityRef(EntityRefKind.invite_link, token, token)
+        # A public link like ``t.me/username`` — resolve as the username so
+        # callers get the same behavior as passing ``@username`` directly.
+        candidate = path.split("/", 1)[0]
+        if _USERNAME_RE.match(candidate):
+            return EntityRef(EntityRefKind.username, candidate, token)
+        # Anything else under a t.me host (deep links, ``t.me/+...`` handled
+        # above) is treated as an invite link and left for Telethon to resolve.
+        return EntityRef(EntityRefKind.invite_link, token, token)
+
+    # A bare ``+hash`` private invite hash without the host. Require the token
+    # to look hash-like (``+`` followed by URL-safe chars) and to contain at
+    # least one non-digit, so a digits-only ``+`` token that failed the phone
+    # regex (e.g. too long) is rejected rather than treated as an invite link.
+    if (
+        token.startswith("+")
+        and not _PHONE_RE.match(token)
+        and re.fullmatch(r"\+[A-Za-z0-9_-]+", token)
+        and not token[1:].isdigit()
+    ):
+        return EntityRef(EntityRefKind.invite_link, token, token)
+
+    # Username with or without a leading ``@``.
+    username = token[1:] if token.startswith("@") else token
+    if _USERNAME_RE.match(username):
+        return EntityRef(EntityRefKind.username, username, token)
+
+    # Phone number (E.164-ish). Normalize to a leading ``+``.
+    if _PHONE_RE.match(token):
+        digits = token.lstrip("+")
+        return EntityRef(EntityRefKind.phone, "+" + digits, token)
+
+    raise ApiError(
+        ErrorCode.validation_error,
+        "Unrecognized Telegram entity reference. Use a numeric id, an "
+        "@username, a t.me link, or a phone number.",
+        status_code=400,
+    )
+
+
+class _EntityResolver(Protocol):
+    """Structural interface for the bit of a Telethon client we resolve with.
+
+    Declared as a ``Protocol`` so the offline test suite can supply a stub
+    without importing Telethon. The real ``telethon.TelegramClient`` satisfies
+    it via its ``get_entity`` coroutine.
+    """
+
+    async def get_entity(self, ref: object) -> object: ...
+
+
+async def resolve_entity(client: _EntityResolver, raw: object) -> object:
+    """Resolve a raw ``chat_ref`` / ``user_ref`` to a Telethon entity.
+
+    The token is first classified with :func:`parse_entity_ref` (raising
+    ``validation_error`` for an unparseable token), then handed to the
+    client's ``get_entity``. Telethon raises for unknown usernames, invalid
+    peers, and dead invite links; every such failure is mapped to a stable,
+    secret-free :class:`~app.errors.ApiError` — a ``telegram_entity_not_found``
+    (404) for resolution failures, other Telegram faults via
+    :func:`map_telegram_error`. The raw reference is never echoed back.
+
+    ``get_entity`` is called with the *normalized* value: an ``int`` for a
+    numeric id (so Telethon treats it as a peer id, not a string), and the
+    cleaned string otherwise.
+    """
+    ref = parse_entity_ref(raw)
+    lookup: object = ref.as_int if ref.kind is EntityRefKind.id else ref.value
+    try:
+        entity = await client.get_entity(lookup)
+    except ApiError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - mapped to a safe error below
+        logger.info("Entity resolution failed for a %s reference", ref.kind.value)
+        name = type(exc).__name__
+        if name in {
+            "UsernameNotOccupiedError",
+            "UsernameInvalidError",
+            "PeerIdInvalidError",
+            "ChannelPrivateError",
+            "InviteHashInvalidError",
+            "InviteHashExpiredError",
+            "InviteHashEmptyError",
+            "ValueError",
+            "TypeError",
+        }:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested Telegram entity could not be found.",
+                status_code=404,
+                details={"ref_kind": ref.kind.value},
+            ) from None
+        raise map_telegram_error(exc) from None
+    if entity is None:
+        raise ApiError(
+            ErrorCode.telegram_entity_not_found,
+            "The requested Telegram entity could not be found.",
+            status_code=404,
+            details={"ref_kind": ref.kind.value},
+        )
+    return entity
+
+
+# ---------------------------------------------------------------------------
+# Telethon exception mapping
+# ---------------------------------------------------------------------------
+
+
+def map_telegram_error(exc: BaseException) -> ApiError:
+    """Map an arbitrary Telethon/transport exception to a safe :class:`ApiError`.
+
+    The original exception is never surfaced to the caller because Telethon
+    messages can embed phone numbers, session details, or request payloads.
+    The exception *type name* selects a stable code; the human message is
+    fixed text. Callers log the original exception separately if needed.
+
+    This is the shared implementation; ``app.telegram._safe_telegram_error``
+    is kept as a thin alias so existing call sites and tests are unaffected.
+    """
+    name = type(exc).__name__
+
+    # FloodWaitError carries a numeric `.seconds` cooldown — safe to surface.
+    if name == "FloodWaitError":
+        seconds = getattr(exc, "seconds", None)
+        details: dict[str, object] = {}
+        # Accept any numeric cooldown so a float value is not silently dropped.
+        # `bool` is excluded since it is a numeric subclass but never a real
+        # cooldown.
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+            details["retry_after_seconds"] = seconds
+        return ApiError(
+            ErrorCode.telegram_flood_wait,
+            "Telegram rate limit hit. Retry after the cooldown in details.",
+            status_code=429,
+            details=details,
+        )
+
+    # Unauthorized / auth-key problems: the session is not (or no longer) valid.
+    if name in {
+        "AuthKeyError",
+        "AuthKeyUnregisteredError",
+        "AuthKeyDuplicatedError",
+        "SessionRevokedError",
+        "SessionExpiredError",
+        "UnauthorizedError",
+    }:
+        return ApiError(
+            ErrorCode.telegram_unauthorized,
+            "Telegram rejected the session. Re-authenticate the account.",
+            status_code=401,
+        )
+
+    # Permission problems on an operation.
+    if name in {
+        "ChatAdminRequiredError",
+        "ChatWriteForbiddenError",
+        "UserPrivacyRestrictedError",
+        "ChatForbiddenError",
+        "MessageAuthorRequiredError",
+    }:
+        return ApiError(
+            ErrorCode.telegram_permission_denied,
+            "The account lacks permission for this Telegram operation.",
+            status_code=403,
+        )
+
+    # Unresolvable entity: an unknown username, invalid peer, or dead invite.
+    if name in {
+        "UsernameNotOccupiedError",
+        "UsernameInvalidError",
+        "PeerIdInvalidError",
+        "ChannelPrivateError",
+        "InviteHashInvalidError",
+        "InviteHashExpiredError",
+        "InviteHashEmptyError",
+        "MessageIdInvalidError",
+        "MsgIdInvalidError",
+    }:
+        return ApiError(
+            ErrorCode.telegram_entity_not_found,
+            "The requested Telegram entity could not be found.",
+            status_code=404,
+        )
+
+    # Connection/transport failures — keep generic, no transport detail leaked.
+    if isinstance(exc, (ConnectionError, OSError, asyncio.TimeoutError)):
+        return ApiError(
+            ErrorCode.telegram_error,
+            "Could not reach Telegram. The connection failed; try again.",
+            status_code=502,
+        )
+
+    # Anything else: a generic, non-leaking Telegram error.
+    return ApiError(
+        ErrorCode.telegram_error,
+        "A Telegram operation failed.",
+        status_code=502,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Entity serialization
+# ---------------------------------------------------------------------------
+
+
+def _safe_int(value: object) -> int | None:
+    """Return ``value`` only when it is a real ``int`` (excluding ``bool``)."""
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _isoformat(value: object) -> str | None:
+    """Render a datetime-like value as an ISO 8601 string, else ``None``.
+
+    Telethon dates are ``datetime`` objects; anything else (or ``None``) is
+    dropped rather than guessed at.
+    """
+    iso = getattr(value, "isoformat", None)
+    if callable(iso):
+        try:
+            return str(iso())
+        except Exception:  # noqa: BLE001 - never let a bad date break a payload
+            return None
+    return None
+
+
+def _display_name(entity: object) -> str | None:
+    """Build a sanitized display name from first/last name or a chat title."""
+    title = getattr(entity, "title", None)
+    if title is not None:
+        return sanitize_text(title)
+    first = sanitize_text(getattr(entity, "first_name", None))
+    last = sanitize_text(getattr(entity, "last_name", None))
+    parts = [p for p in (first, last) if p]
+    return " ".join(parts) if parts else None
+
+
+def user_to_dict(user: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``User`` into a safe, JSON-serializable dict.
+
+    Only non-sensitive identity fields are kept. The phone number is
+    intentionally never read or returned, even when present on the object.
+    All user-controlled text (username, names, bio) is sanitized and the
+    result carries ``sanitized: true`` to mark the trust boundary.
+
+    Returns ``None`` when ``user`` is ``None`` so callers can serialize an
+    absent sender/forward origin without a branch.
+    """
+    if user is None:
+        return None
+    user_id = _safe_int(getattr(user, "id", None))
+    return {
+        "type": "user",
+        "id": user_id,
+        "username": sanitize_text(getattr(user, "username", None)),
+        "first_name": sanitize_text(getattr(user, "first_name", None)),
+        "last_name": sanitize_text(getattr(user, "last_name", None)),
+        "display_name": _display_name(user),
+        # ``about``/bio is only present on a full-user fetch; sanitize as
+        # free text when Telethon attached it.
+        "bio": sanitize_text(getattr(user, "about", None), multiline=True),
+        "is_bot": bool(getattr(user, "bot", False)),
+        "is_premium": bool(getattr(user, "premium", False)),
+        "is_verified": bool(getattr(user, "verified", False)),
+        "is_self": bool(getattr(user, "is_self", False)),
+        "sanitized": True,
+    }
+
+
+def _looks_like_user(entity: object) -> bool:
+    """Return whether a chat-like object is really a Telethon ``User``.
+
+    A ``User`` carries a ``first_name`` (or, for bots, a ``bot`` flag) and
+    never a ``title``; a ``Chat``/``Channel`` is the inverse. Distinguishing
+    by these fields rather than the concrete class keeps the offline test
+    doubles working and tolerates partial objects.
+    """
+    has_user_field = (
+        getattr(entity, "first_name", None) is not None
+        or getattr(entity, "bot", None) is not None
+    )
+    has_no_title = getattr(entity, "title", None) is None
+    return has_user_field and has_no_title
+
+
+def chat_to_dict(chat: object) -> dict[str, object] | None:
+    """Normalize a Telethon chat/channel entity into a safe dict.
+
+    Handles ``Chat``, ``Channel``, and chat-like objects. The title and
+    username are sanitized; structural flags (broadcast/megagroup, member
+    count when known) are passed through. Returns ``None`` for a ``None``
+    input. A ``User`` passed here is delegated to :func:`user_to_dict` so a
+    private "chat" with a user serializes consistently.
+    """
+    if chat is None:
+        return None
+    # A private dialog's "chat" is the peer user; serialize it as a user.
+    if _looks_like_user(chat):
+        return user_to_dict(chat)
+
+    is_channel = bool(getattr(chat, "broadcast", False))
+    is_megagroup = bool(getattr(chat, "megagroup", False))
+    if is_channel:
+        chat_type = "channel"
+    elif is_megagroup:
+        chat_type = "supergroup"
+    else:
+        chat_type = "group"
+    return {
+        "type": chat_type,
+        "id": _safe_int(getattr(chat, "id", None)),
+        "title": sanitize_text(getattr(chat, "title", None)),
+        "username": sanitize_text(getattr(chat, "username", None)),
+        "is_broadcast": is_channel,
+        "is_megagroup": is_megagroup,
+        "is_verified": bool(getattr(chat, "verified", False)),
+        "participants_count": _safe_int(
+            getattr(chat, "participants_count", None)
+        ),
+        "sanitized": True,
+    }
+
+
+def media_to_dict(media: object) -> dict[str, object] | None:
+    """Normalize a Telethon message-media object into a safe metadata dict.
+
+    Returns type, MIME type, size, and a sanitized filename where available.
+    The filename is reduced to a path-free basename via
+    :func:`sanitize_filename` so a hostile document name cannot smuggle a
+    path. Returns ``None`` when there is no media.
+    """
+    if media is None:
+        return None
+    document = getattr(media, "document", None)
+    photo = getattr(media, "photo", None)
+
+    if document is not None:
+        filename: str | None = None
+        for attr in getattr(document, "attributes", None) or []:
+            name = getattr(attr, "file_name", None)
+            if name:
+                filename = sanitize_filename(name)
+                break
+        return {
+            "kind": "document",
+            "mime_type": sanitize_text(getattr(document, "mime_type", None)),
+            "size": _safe_int(getattr(document, "size", None)),
+            "filename": filename,
+            "sanitized": True,
+        }
+    if photo is not None:
+        return {
+            "kind": "photo",
+            # Telegram always stores photos as JPEG, so the MIME type is a
+            # safe constant; a ``Photo`` object carries no ``mime_type`` field.
+            "mime_type": "image/jpeg",
+            "size": None,
+            "filename": None,
+            "sanitized": True,
+        }
+    # An unknown media subclass — report its type name only, never its content.
+    return {
+        "kind": "other",
+        "mime_type": None,
+        "size": None,
+        "filename": None,
+        "sanitized": True,
+    }
+
+
+def forward_to_dict(fwd: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``MessageFwdHeader`` into a safe dict.
+
+    Forwarded headers carry attacker-controlled text — the original sender's
+    name and, for forwards from a channel, a post author string — so every
+    text field is sanitized. Returns ``None`` when the message was not
+    forwarded.
+    """
+    if fwd is None:
+        return None
+    return {
+        "date": _isoformat(getattr(fwd, "date", None)),
+        "from_id": _safe_int(
+            getattr(getattr(fwd, "from_id", None), "user_id", None)
+        ),
+        # ``from_name`` is set when the original sender hides their account;
+        # it is free, attacker-controlled text.
+        "from_name": sanitize_text(getattr(fwd, "from_name", None)),
+        "post_author": sanitize_text(getattr(fwd, "post_author", None)),
+        "channel_post": _safe_int(getattr(fwd, "channel_post", None)),
+        "sanitized": True,
+    }
+
+
+def message_to_dict(message: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``Message`` into a safe, JSON-serializable dict.
+
+    All user-controlled text — the message body and any media caption — is
+    sanitized as multi-line free text. Attached media is summarized via
+    :func:`media_to_dict` and forwarded metadata via :func:`forward_to_dict`,
+    both of which sanitize their own text. The result carries
+    ``sanitized: true``. Returns ``None`` for a ``None`` input.
+
+    The ``text`` field reflects whatever Telethon exposes as ``.message`` /
+    ``.text``; for a media message that is the caption. Both are run through
+    the same sanitizer so there is no unsanitized caption path.
+    """
+    if message is None:
+        return None
+    media = getattr(message, "media", None)
+    raw_text = getattr(message, "message", None)
+    if raw_text is None:
+        raw_text = getattr(message, "text", None)
+    sender = getattr(message, "sender", None)
+    return {
+        "id": _safe_int(getattr(message, "id", None)),
+        "date": _isoformat(getattr(message, "date", None)),
+        "text": sanitize_text(raw_text, multiline=True),
+        "out": bool(getattr(message, "out", False)),
+        "from_id": _safe_int(
+            getattr(getattr(message, "from_id", None), "user_id", None)
+        ),
+        "sender": user_to_dict(sender) if sender is not None else None,
+        "reply_to_message_id": _safe_int(
+            getattr(getattr(message, "reply_to", None), "reply_to_msg_id", None)
+        ),
+        "media": media_to_dict(media),
+        "forward": forward_to_dict(getattr(message, "fwd_from", None)),
+        "sanitized": True,
+    }
+
+
+def me_to_safe_dict(me: object) -> dict[str, object]:
+    """Normalize a Telethon ``User`` (the own account) into a safe dict.
+
+    Unlike :func:`user_to_dict`, the own account must always exist when a
+    session reports authorized, so a malformed object is treated as a
+    Telegram-side failure (``telegram_error``) rather than yielding ``None``.
+    The returned shape matches the :class:`~app.models.AccountUser` model.
+    The phone number is intentionally never read or returned.
+    """
+    user_id = _safe_int(getattr(me, "id", None))
+    if user_id is None:
+        raise ApiError(
+            ErrorCode.telegram_error,
+            "Telegram returned an unexpected account object.",
+            status_code=502,
+        )
+    return {
+        "id": user_id,
+        "username": sanitize_text(getattr(me, "username", None)),
+        "first_name": sanitize_text(getattr(me, "first_name", None)),
+        "last_name": sanitize_text(getattr(me, "last_name", None)),
+        "is_bot": bool(getattr(me, "bot", False)),
+        "is_premium": bool(getattr(me, "premium", False)),
+        "sanitized": True,
+    }

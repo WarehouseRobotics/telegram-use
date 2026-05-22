@@ -105,9 +105,57 @@ Lifecycle behavior:
 - Endpoints requiring Telegram first call a config guard that raises the same
   secret-free `config_invalid` / `credentials_missing` errors as `/health`.
 
-## Telethon Error Mapping
+## Shared Normalization Layer
 
-`_safe_telegram_error` maps Telethon and transport exceptions onto stable,
+`api/app/normalize.py` is the single source of truth for turning Telethon
+objects and user-controlled references into the safe, JSON-serializable shapes
+the API returns. Every later slice (chats, messages, media, contacts) imports
+from this module so the trust boundary and serialization contract stay
+consistent. It owns three groups of helpers:
+
+- **Sanitization** — `sanitize_text` and `sanitize_filename` neutralize
+  prompt-injection framing in attacker-controlled text.
+- **Entity resolution** — `parse_entity_ref` / `resolve_entity` classify and
+  resolve a `chat_ref` / `user_ref` token.
+- **Serialization** — `user_to_dict`, `chat_to_dict`, `message_to_dict`,
+  `media_to_dict`, `forward_to_dict`, and `me_to_safe_dict` produce safe dicts.
+
+The module is stdlib-only (no Telethon import); it talks to a Telethon client
+through a structural `Protocol` so the offline test suite can supply a stub.
+For backward compatibility `app.telegram` re-exports `map_telegram_error` as
+`_safe_telegram_error`, plus `sanitize_text` and `me_to_safe_dict`, as thin
+aliases.
+
+### Sanitization
+
+`sanitize_text` strips control characters that could forge tool/assistant turns
+and length-caps the value, returning `None` for empty input. A short
+single-line mode (newlines removed, 256-char cap) is the default for identity
+fields (usernames, names, titles); `multiline=True` is used for free-text
+fields (message bodies, captions, bios): newlines are preserved but normalized
+(runs collapsed, trailing spaces trimmed) and the cap is raised to 4096 chars.
+`sanitize_filename` reduces a Telegram-supplied document name to a path-free
+basename — directory components and `..` are stripped, control characters are
+removed, the result is capped at 255 chars — and rejects pure-traversal names
+so a hostile filename cannot smuggle a path.
+
+### Entity Resolution
+
+`parse_entity_ref` classifies a raw `chat_ref` / `user_ref` token into an
+`EntityRef` of kind `id`, `username`, `invite_link`, `phone`, or `me`. It
+recognizes the `me` / `self` self-reference, numeric ids (negative allowed for
+channels/supergroups), `t.me` / `telegram.me` invite links and public links,
+`@username` or bare usernames (Telegram's 5-32 char rule), and E.164-ish phone
+numbers. An unparseable token raises `validation_error` (`400`); the raw token
+is never echoed back since it could be a phone number. `resolve_entity` parses
+the token, hands the normalized value to Telethon's `get_entity`, and maps every
+failure to a stable, secret-free error — resolution failures become
+`telegram_entity_not_found` (`404`), other faults go through
+`map_telegram_error`.
+
+### Telethon Error Mapping
+
+`map_telegram_error` maps Telethon and transport exceptions onto stable,
 secret-free `ApiError` codes — the original exception is never surfaced because
 Telethon messages can embed phone numbers or session details:
 
@@ -115,17 +163,26 @@ Telethon messages can embed phone numbers or session details:
   echoed as `details.retry_after_seconds`.
 - Auth-key / session-revoked / unauthorized errors -> `telegram_unauthorized`
   (`401`).
-- `ChatAdminRequiredError` / `ChatWriteForbiddenError` ->
-  `telegram_permission_denied` (`403`).
-- `UsernameNotOccupiedError` / `UsernameInvalidError` / `PeerIdInvalidError` ->
+- `ChatAdminRequiredError` / `ChatWriteForbiddenError` /
+  `UserPrivacyRestrictedError` / `ChatForbiddenError` /
+  `MessageAuthorRequiredError` -> `telegram_permission_denied` (`403`).
+- `UsernameNotOccupiedError` / `UsernameInvalidError` / `PeerIdInvalidError` /
+  `ChannelPrivateError` / `InviteHash*Error` / `MessageIdInvalidError` ->
   `telegram_entity_not_found` (`404`).
 - `ConnectionError` / `OSError` / `asyncio.TimeoutError` -> `telegram_error`
   (`502`).
 - Any other exception -> a generic `telegram_error` (`502`).
 
-User-controlled identity text is normalized through `sanitize_text` and
-`me_to_safe_dict`, which strip control characters, length-cap the value, drop
-the phone number, and mark the result with `sanitized: true`.
+### Serialization
+
+The serializers normalize Telethon entities into JSON-safe dicts that carry a
+`sanitized: true` marker. `user_to_dict` and `chat_to_dict` keep only
+non-sensitive identity fields (a `User` passed to `chat_to_dict` is delegated to
+`user_to_dict`); `message_to_dict` sanitizes the body/caption as free text and
+summarizes attached media and forwarded metadata; `media_to_dict` reports type,
+MIME type, size, and a path-free filename; `forward_to_dict` sanitizes the
+attacker-controlled origin name and post author. None of the serializers ever
+read or return a phone number, even when present on a Telethon object.
 
 ## Session Handling
 
