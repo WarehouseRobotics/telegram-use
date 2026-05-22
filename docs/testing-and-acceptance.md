@@ -43,6 +43,23 @@ docker run --rm -v "$PWD/api":/app -w /app \
 
 Do not run host-side `uv` as the normal workflow for this project.
 
+## CLI Acceptance Suite
+
+The host CLI wrapper has its own offline acceptance suite under
+`skill/telegram-usage/tests/`. It is not containerized — the CLI is a host-side
+script — and needs only `bash`, `curl`, `jq`, and `python3`:
+
+```sh
+skill/telegram-usage/tests/run-cli-tests.sh
+```
+
+`run-cli-tests.sh` starts `mock_api.py`, a stdlib-only HTTP server that returns
+canned response/error envelopes, then drives `telegram-cli.sh` against it. It
+covers all four CLI error exit codes (`1`/`2`/`3`/`4`), parseable JSON output,
+the JSON-vs-text error routing, `--dry-run` previews, and a representative
+command for every resource group. No live Telegram account or `.env` is
+required.
+
 ## Automated Test Areas
 
 - Config loading:
@@ -62,12 +79,15 @@ Do not run host-side `uv` as the normal workflow for this project.
   - Message text, captions, names, usernames, chat titles, bios, filenames, and
     forwarded metadata are marked or transformed as untrusted content.
   - Prompt-injection-like text is returned as data, not instructions.
-- CLI wrapper:
+- CLI wrapper (covered by `skill/telegram-usage/tests/run-cli-tests.sh`):
   - Usage errors exit with code `2`.
   - API errors exit with code `1`.
   - Network failures exit with code `3`.
   - Missing files or unwritable paths exit with code `4`.
-  - JSON mode prints parseable JSON with no extra prose.
+  - JSON mode prints parseable JSON with no extra prose; text mode routes API
+    errors to stderr.
+  - `--dry-run` previews a destructive command without calling the API.
+  - A representative command runs for every resource group.
 - Skill and installer:
   - `install-skill.sh` links only the skill directory.
   - Script executable permissions are preserved.

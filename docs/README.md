@@ -51,6 +51,8 @@ build the project from the current skeleton without guessing behavior.
   `tests`).
 - `skill/telegram-usage/`: installable agent skill and CLI wrapper.
 - `skill/telegram-usage/scripts/telegram-cli.sh`: host-side CLI wrapper.
+- `skill/telegram-usage/tests/`: offline CLI acceptance suite — `mock_api.py`
+  (stdlib mock API server) and `run-cli-tests.sh` (resource/exit-code checks).
 - `install-skill.sh`: host installer for linking the skill into a project or
   user-level agent directory.
 - `data/`: bind-mounted session storage, ignored except for `.gitkeep`.

@@ -25,7 +25,9 @@ to the Dockerized API environment.
 Use a resource/action style:
 
 ```sh
-telegram-cli.sh <resource> <action> [arguments...] [--json BODY] [--format json|text]
+telegram-cli.sh <resource> <action> [arguments...] [options]
+telegram-cli.sh help
+telegram-cli.sh version
 ```
 
 Examples:
@@ -39,8 +41,32 @@ skill/telegram-usage/scripts/telegram-cli.sh messages search "@example" "release
 skill/telegram-usage/scripts/telegram-cli.sh messages send "@example" --json '{"text":"Thanks, I will review this."}'
 ```
 
-The wrapper should include `help` output that lists resources and examples
-without exposing local secrets.
+`help` (also the default with no arguments, `-h`, or `--help`) prints the
+resource/action list and examples without exposing local secrets. `version`
+prints the wrapper version.
+
+## Options
+
+Options may appear in any position and accept either `--opt value` or
+`--opt=value` form. Unknown options fail fast with a usage error.
+
+- `--json BODY`: JSON request body, passed to the API verbatim. Validated as
+  JSON before any HTTP call; empty or whitespace-only values are rejected.
+- `--format json|text`: output format for this invocation, overrides
+  `TELEGRAM_OUTPUT`.
+- `--account LABEL`: account label, overrides `TELEGRAM_ACCOUNT`.
+- `--limit N`, `--offset N`: pagination for list/search commands.
+- `--radius N` (aliases `--before N`, `--after N`): context window size for
+  `messages context`.
+- `--max-id N`: upper message id for `messages read`.
+- `--output NAME`: download target basename for `media download`; a directory
+  path or path-bearing value is rejected locally as a file error.
+- `--dry-run`: preview a destructive action without performing it.
+- `-h`, `--help`: print help and exit.
+
+Numeric options (`--limit`, `--offset`, `--radius`, `--max-id`) accept only
+non-negative integers and are validated locally before any HTTP call. A literal
+`--` ends option parsing; everything after it is treated as positionals.
 
 ## Resource Coverage
 
@@ -51,7 +77,7 @@ without exposing local secrets.
   `chats permissions`, `chats slow-mode`, `chats topics`, `chats invite-links`.
 - `messages list`, `messages get`, `messages context`, `messages search`,
   `messages send`, `messages reply`, `messages delete`, `messages react`,
-  `messages read`, `messages link`.
+  `messages unreact`, `messages read`, `messages link`.
 - `contacts list`, `contacts search`, `contacts add`, `contacts delete`,
   `contacts block`, `contacts unblock`, `contacts chat`,
   `contacts recent-interactions`.
@@ -81,8 +107,12 @@ without exposing local secrets.
 
 ## Output
 
-JSON mode should print the API response without additional prose. Text mode
-should print concise summaries for humans while keeping IDs visible.
+JSON mode prints the API response (pretty-printed via `jq`) without additional
+prose. An API error envelope in JSON mode is still printed to stdout as
+parseable JSON so callers can inspect `.ok` and `.error`. Text mode prints
+concise summaries for humans while keeping IDs visible, and routes API errors to
+stderr so stdout stays clean. A bare `2xx` with an empty body prints
+`{"ok":true}` in JSON mode.
 
 For agent use, JSON mode is the default. Agents should prefer IDs returned by
 the API over titles, names, or usernames when performing follow-up actions.
@@ -91,5 +121,26 @@ the API over titles, names, or usernames when performing follow-up actions.
 
 The CLI itself should not implement interactive confirmation by default because
 agents may run it non-interactively. Instead, destructive or externally visible
-commands should support `--dry-run` or preview-style API calls when practical,
-and the skill should instruct agents to ask the human before using them.
+commands support `--dry-run`: the wrapper prints the request it would have made
+(method, path, body) and exits `0` without calling the API. The skill should
+instruct agents to ask the human before using such commands.
+
+## Offline Test Harness
+
+`skill/telegram-usage/tests/` holds a fully offline acceptance suite that
+needs no Docker, Telethon, or live Telegram account:
+
+- `mock_api.py`: a stdlib-only HTTP server that imitates the API's
+  response/error envelope contract. Routing is permissive — each
+  resource/action reaches a representative endpoint and gets back a well-formed
+  envelope with the right HTTP status.
+- `run-cli-tests.sh`: drives `telegram-cli.sh` against the mock server. It
+  verifies all four error exit codes (`1`/`2`/`3`/`4`), parseable JSON output
+  with no prose, the JSON-vs-text error routing, `--dry-run` previews, and at
+  least one representative command for every resource group.
+
+Run it from the repo root:
+
+```sh
+skill/telegram-usage/tests/run-cli-tests.sh
+```
