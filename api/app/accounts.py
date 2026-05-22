@@ -71,7 +71,9 @@ async def list_accounts(
         "Returns the signed-in account's own identity: id, username, and "
         "display name with user-controlled text sanitized. The phone number "
         "is never included. Fails with `telegram_auth_required` when the "
-        "session is not authenticated."
+        "session is not authenticated. This is the account-lifecycle view of "
+        "the signed-in user; for the richer profile surface (including the "
+        "bio), use `GET /me` instead."
     ),
     response_model=SuccessEnvelope[AccountUser],
 )

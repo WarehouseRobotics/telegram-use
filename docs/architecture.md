@@ -118,9 +118,11 @@ consistent. It owns three groups of helpers:
 - **Entity resolution** — `parse_entity_ref` / `resolve_entity` classify and
   resolve a `chat_ref` / `user_ref` token.
 - **Serialization** — `user_to_dict`, `chat_to_dict`, `message_to_dict`,
-  `media_to_dict`, `forward_to_dict`, `me_to_safe_dict`, and the group-admin
+  `media_to_dict`, `forward_to_dict`, `me_to_safe_dict`, the group-admin
   serializers (`participant_to_dict`, `topic_to_dict`, `invite_link_to_dict`,
-  with the `participant_role` classifier) produce safe dicts.
+  with the `participant_role` classifier), and the profile/folder/draft
+  serializers (`folder_to_dict`, `draft_to_dict`, with the `folder_title_text`
+  helper) produce safe dicts.
 - **Local file-path confinement** — `confine_to_data_dir`, `file_error`, and
   `guess_mime_type` back the media surface (see "File-Path Confinement" below).
 
@@ -197,7 +199,13 @@ attacker-controlled origin name and post author. The group-admin slice adds
 `participant_to_dict` (a member plus a `role` classified structurally by
 `participant_role` into creator/admin/member/restricted/banned),
 `topic_to_dict`, and `invite_link_to_dict`, each sanitizing its
-attacker-controlled text. None of the serializers ever read or return a phone
+attacker-controlled text. The profile/folders/drafts slice adds `folder_to_dict`
+(a Telethon `DialogFilter`, with the implicit "All chats" folder reported as
+`id` 0 / `is_default` true) and `draft_to_dict` (a message draft, dropping
+empty drafts), each sanitizing its attacker-controlled text via the
+`folder_title_text` helper and `sanitize_text`. `me_to_safe_dict` takes an
+optional `about` keyword so the profile route can supply the `bio` fetched from
+the full-user record. None of the serializers ever read or return a phone
 number, even when present on a Telethon object.
 
 ### File-Path Confinement

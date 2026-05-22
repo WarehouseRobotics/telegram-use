@@ -443,6 +443,219 @@ class FakeCreatedTopic:
         self.updates = updates
 
 
+class FakeTextWithEntities:
+    """A stand-in for a Telethon ``TextWithEntities``.
+
+    Newer Telethon versions model a ``DialogFilter.title`` as a styled-text
+    object carrying the string on ``.text``; ``folder_to_dict`` reads that
+    attribute and tolerates a bare string too.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.entities: list[object] = []
+
+
+class FakeDialogFilter:
+    """A minimal stand-in for a Telethon ``DialogFilter`` (a real folder).
+
+    ``folder_to_dict`` reads the id, the title (a ``TextWithEntities`` or a
+    bare string), the ``emoticon``, and the include/exclude/pinned peer lists.
+    The class name is exactly ``DialogFilter`` so the serializer's structural
+    ``DialogFilterDefault`` check does not misfire against it.
+    """
+
+    def __init__(
+        self,
+        *,
+        folder_id: int = 2,
+        title: str | None = "Work",
+        emoticon: str | None = None,
+        include_peers: list[object] | None = None,
+        exclude_peers: list[object] | None = None,
+        pinned_peers: list[object] | None = None,
+        contacts: bool = False,
+        non_contacts: bool = False,
+        groups: bool = False,
+        broadcasts: bool = False,
+        bots: bool = False,
+        exclude_muted: bool = False,
+        exclude_read: bool = False,
+        exclude_archived: bool = False,
+    ) -> None:
+        self.id = folder_id
+        # Mirror newer Telethon: the title is a styled-text object.
+        self.title = (
+            FakeTextWithEntities(title) if title is not None else None
+        )
+        self.emoticon = emoticon
+        self.include_peers = include_peers or []
+        self.exclude_peers = exclude_peers or []
+        self.pinned_peers = pinned_peers or []
+        self.contacts = contacts
+        self.non_contacts = non_contacts
+        self.groups = groups
+        self.broadcasts = broadcasts
+        self.bots = bots
+        self.exclude_muted = exclude_muted
+        self.exclude_read = exclude_read
+        self.exclude_archived = exclude_archived
+
+
+class DialogFilterDefault:
+    """A stand-in for a Telethon ``DialogFilterDefault``.
+
+    The implicit, un-editable "All chats" folder. It carries no id or title;
+    ``folder_to_dict`` and the manager detect it structurally by class name,
+    so this class is named exactly ``DialogFilterDefault`` (matching the real
+    Telethon type) for the ``type(...).__name__`` check to fire.
+    """
+
+    def __init__(self) -> None:  # noqa: D401 - simple marker object
+        pass
+
+
+# Descriptive alias used by tests so call sites read clearly while the class
+# name stays exactly ``DialogFilterDefault`` for the structural check above.
+FakeDialogFilterDefault = DialogFilterDefault
+
+
+class FakeDialogFilters:
+    """A stand-in for a Telethon ``messages.DialogFilters`` response.
+
+    The real ``messages.GetDialogFilters`` request resolves to an object
+    carrying the folders on ``.filters``; the manager reads that attribute and
+    tolerates a bare list too.
+    """
+
+    def __init__(self, filters: list[object]) -> None:
+        self.filters = filters
+
+
+class FakePeer:
+    """A stand-in for a Telethon ``PeerUser``/``PeerChat``/``PeerChannel``.
+
+    ``GetAllDrafts`` pairs each draft with a ``Peer``; the manager's
+    ``_peer_id`` reads whichever id attribute is set. This double carries one
+    of ``user_id``/``chat_id``/``channel_id`` depending on ``kind``.
+    """
+
+    def __init__(self, *, peer_id: int, kind: str = "user") -> None:
+        attr = {
+            "user": "user_id",
+            "chat": "chat_id",
+            "channel": "channel_id",
+        }.get(kind, "user_id")
+        setattr(self, attr, peer_id)
+
+
+class FakeDraftMessage:
+    """A minimal stand-in for a Telethon ``DraftMessage``.
+
+    ``draft_to_dict`` reads the ``message`` body, the ``date``, and the
+    nested ``reply_to.reply_to_msg_id``.
+    """
+
+    def __init__(
+        self,
+        *,
+        message: str | None = "draft body",
+        reply_to_msg_id: int | None = None,
+    ) -> None:
+        self.message = message
+        self.date = None
+        if reply_to_msg_id is not None:
+            self.reply_to = type(
+                "FakeReplyTo", (), {"reply_to_msg_id": reply_to_msg_id}
+            )()
+        else:
+            self.reply_to = None
+
+
+class FakeUpdateDraftMessage:
+    """A stand-in for a Telethon ``UpdateDraftMessage``.
+
+    ``messages.GetAllDrafts`` resolves to an ``Updates`` whose ``.updates``
+    list carries ``UpdateDraftMessage`` items, each pairing a ``peer`` with a
+    ``draft``; the manager reads those two attributes.
+    """
+
+    def __init__(self, peer: object, draft: object) -> None:
+        self.peer = peer
+        self.draft = draft
+
+
+class FakeAllDrafts:
+    """A stand-in for the ``Updates`` returned by ``messages.GetAllDrafts``.
+
+    The real request resolves to an ``Updates`` object carrying the per-chat
+    draft updates on ``.updates``; the manager reads that attribute and
+    tolerates a bare list too.
+    """
+
+    def __init__(self, updates: list[object]) -> None:
+        self.updates = updates
+
+
+class FakeGlobalPrivacySettings:
+    """A stand-in for a Telethon ``GlobalPrivacySettings`` object.
+
+    The manager's ``get_privacy`` reads the account-wide privacy flags off
+    this object; only the flags it consults are modeled here.
+    """
+
+    def __init__(
+        self,
+        *,
+        archive_and_mute_new_noncontact_peers: bool = False,
+        keep_archived_unmuted: bool = False,
+        keep_archived_folders: bool = False,
+    ) -> None:
+        self.archive_and_mute_new_noncontact_peers = (
+            archive_and_mute_new_noncontact_peers
+        )
+        self.keep_archived_unmuted = keep_archived_unmuted
+        self.keep_archived_folders = keep_archived_folders
+
+
+class FakeUserFull:
+    """A stand-in for a Telethon ``UserFull`` (the full-user record).
+
+    The real ``users.GetFullUser`` request resolves to a ``users.UserFull``
+    object carrying the full record on ``.full_user``; that record's ``.about``
+    holds the account's bio. The bio is NOT present on the plain ``User`` that
+    ``get_me`` returns, so the profile surface must fetch this record to read
+    it back. :class:`FakeUserFullResponse` wraps this on ``.full_user``.
+    """
+
+    def __init__(self, *, about: str | None = None) -> None:
+        self.about = about
+
+
+class FakeUserFullResponse:
+    """A stand-in for a Telethon ``users.UserFull`` response wrapper.
+
+    The real ``users.GetFullUser`` request resolves to this wrapper, which
+    carries the full-user record on ``.full_user``; the manager reads that
+    attribute (and tolerates a bare object exposing ``.about`` directly).
+    """
+
+    def __init__(self, full_user: object) -> None:
+        self.full_user = full_user
+
+
+class FakeProfilePhoto:
+    """A stand-in for a Telethon ``Photo`` from ``get_profile_photos``.
+
+    The manager only needs an opaque object to hand to the delete-photos
+    request; the real ``Photo`` carries an ``id``/``access_hash`` that the
+    manager never reads.
+    """
+
+    def __init__(self, *, photo_id: int = 1) -> None:
+        self.id = photo_id
+
+
 class FakeTelethonClient:
     """In-memory Telethon client double.
 
@@ -489,6 +702,14 @@ class FakeTelethonClient:
         created_chats: list[object] | None = None,
         created_topic_id: int | None = 4242,
         admin_error: BaseException | None = None,
+        dialog_filters: list[object] | None = None,
+        drafts: list[object] | None = None,
+        privacy_settings: object | None = None,
+        profile_photos: list[object] | None = None,
+        full_user_about: str | None = None,
+        profile_error: BaseException | None = None,
+        upload_file_error: BaseException | None = None,
+        get_input_entity_error: BaseException | None = None,
     ) -> None:
         self._authorized = authorized
         self._me = me if me is not None else FakeUser()
@@ -553,10 +774,35 @@ class FakeTelethonClient:
         # matching ``UpdateMessageID``; ``None`` scripts the no-match path.
         self._created_topic_id = created_topic_id
         self._admin_error = admin_error
+        # Profile/folders/drafts fixtures. ``dialog_filters`` is what the raw
+        # ``messages.GetDialogFilters`` request resolves to; ``drafts`` is the
+        # ``UpdateDraftMessage`` list the raw ``messages.GetAllDrafts`` request
+        # resolves to; ``privacy_settings`` is the
+        # ``account.GetGlobalPrivacySettings`` result; ``profile_photos`` is
+        # what the high-level ``get_profile_photos`` helper yields.
+        # ``profile_error`` is raised from every raw profile/folder/draft
+        # request so a single kwarg can script a permission/flood failure for
+        # any such write or read.
+        self._dialog_filters = dialog_filters or []
+        self._drafts = drafts or []
+        self._privacy_settings = (
+            privacy_settings
+            if privacy_settings is not None
+            else FakeGlobalPrivacySettings()
+        )
+        self._profile_photos = profile_photos or []
+        # The account's own ``about``/bio text the fake ``users.GetFullUser``
+        # request resolves to. The bio lives only on the full-user record, not
+        # on the ``get_me`` ``User``; ``None`` models an account with no bio.
+        self._full_user_about = full_user_about
+        self._profile_error = profile_error
+        self._upload_file_error = upload_file_error
+        self._get_input_entity_error = get_input_entity_error
         # Call counters / argument captures for assertions.
         self.connect_calls = 0
         self.disconnect_calls = 0
         self.get_entity_calls: list[object] = []
+        self.get_input_entity_calls: list[object] = []
         self.get_messages_calls: list[dict[str, object]] = []
         self.read_calls: list[dict[str, object]] = []
         self.request_calls: list[object] = []
@@ -564,6 +810,7 @@ class FakeTelethonClient:
         self.delete_messages_calls: list[dict[str, object]] = []
         self.send_file_calls: list[dict[str, object]] = []
         self.download_media_calls: list[dict[str, object]] = []
+        self.upload_file_calls: list[object] = []
 
     async def connect(self) -> None:
         self.connect_calls += 1
@@ -597,6 +844,47 @@ class FakeTelethonClient:
         # Telethon raises a plain ``ValueError`` when it cannot resolve a
         # reference offline; mirror that so the resolver's mapping is exercised.
         raise ValueError("Cannot find any entity corresponding to the reference")
+
+    async def get_input_entity(self, ref: object) -> object:
+        """Stand-in for Telethon's ``get_input_entity`` helper.
+
+        Folder membership is expressed as input peers; the manager resolves
+        each reference through this helper. The double resolves against the
+        same injected ``entities`` map as ``get_entity`` and mirrors
+        Telethon's plain ``ValueError`` for an unknown reference.
+        """
+        self.get_input_entity_calls.append(ref)
+        if self._get_input_entity_error is not None:
+            raise self._get_input_entity_error
+        if ref in self._entities:
+            return self._entities[ref]
+        raise ValueError("Cannot find any entity corresponding to the reference")
+
+    async def get_profile_photos(self, entity: object) -> list[object]:
+        """Stand-in for Telethon's high-level ``get_profile_photos`` helper.
+
+        This helper genuinely exists on ``telethon.TelegramClient`` (verified
+        by introspection). The manager calls it with ``"me"`` to find the
+        account's current profile photo before deleting it; the double yields
+        the scripted ``profile_photos`` list.
+        """
+        if self._profile_error is not None:
+            raise self._profile_error
+        return list(self._profile_photos)
+
+    async def upload_file(self, file: object) -> object:
+        """Stand-in for Telethon's high-level ``upload_file`` helper.
+
+        This helper genuinely exists on ``telethon.TelegramClient`` (verified
+        by introspection). The profile-photo path uploads the local file with
+        it before applying the photo. The double records the call and returns
+        an opaque handle the manager passes straight to the upload-photo
+        request.
+        """
+        self.upload_file_calls.append(file)
+        if self._upload_file_error is not None:
+            raise self._upload_file_error
+        return type("FakeInputFile", (), {"name": str(file)})()
 
     async def iter_dialogs(self, *, limit: int | None = None):
         """Async-generator stand-in for Telethon's ``iter_dialogs``."""
@@ -867,6 +1155,39 @@ class FakeTelethonClient:
                 raise self._block_error
             # The real ``Block``/``Unblock`` resolve to a bare ``True``.
             return True
+        if isinstance(request, dict) and request.get("kind") == "profile":
+            # All profile/folders/drafts raw requests are dispatched here.
+            # ``op`` selects which kind of result the real Telethon request
+            # would resolve to. ``_profile_error`` scripts a single failure
+            # point for any profile/folder/draft read or write so
+            # permission/flood cases can be exercised offline.
+            if self._profile_error is not None:
+                raise self._profile_error
+            op = request.get("op")
+            if op == "get_dialog_filters":
+                # ``GetDialogFilters`` resolves to ``messages.DialogFilters``.
+                return FakeDialogFilters(list(self._dialog_filters))
+            if op == "get_all_drafts":
+                # ``GetAllDrafts`` resolves to an ``Updates`` carrying the
+                # per-chat draft updates on ``.updates``.
+                return FakeAllDrafts(list(self._drafts))
+            if op == "get_global_privacy":
+                # ``GetGlobalPrivacySettings`` resolves to a
+                # ``GlobalPrivacySettings`` object.
+                return self._privacy_settings
+            if op == "get_full_user":
+                # ``users.GetFullUser`` resolves to a ``users.UserFull``
+                # wrapper carrying the full record (with the ``about``/bio) on
+                # ``.full_user``.
+                return FakeUserFullResponse(
+                    FakeUserFull(about=self._full_user_about)
+                )
+            # Every other profile/folder/draft op (update_profile,
+            # update_username, upload_profile_photo, delete_photos,
+            # update_dialog_filter, reorder_dialog_filters, save_draft)
+            # resolves to an ``Updates``/bare value the manager ignores; a
+            # truthy object suffices.
+            return object()
         if isinstance(request, dict) and request.get("kind") == "admin":
             # All group/channel administration raw requests are dispatched
             # here. ``op`` selects which kind of result the real Telethon

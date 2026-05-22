@@ -519,6 +519,86 @@ Recommended endpoints:
 - `PUT /chats/{chat_ref}/draft`: save draft.
 - `DELETE /chats/{chat_ref}/draft`: clear draft.
 
+### Implemented: profile, folders, and drafts
+
+The profile/folders/drafts surface is implemented in `api/app/profile.py`
+(three routers — `profile`, `folders`, and `drafts` tags) and the matching
+`TelegramClientManager` methods. All routes require an authenticated session
+via `require_authorized` and map every Telethon/transport fault through
+`map_telegram_error`.
+
+Telethon API note: the high-level client exposes no convenience method for
+these operations, so each goes through a raw `functions.account.*` /
+`functions.photos.*` / `functions.messages.*` / `functions.users.*` request
+built by an injectable factory (`_build_profile_request`), so profile/folder/
+draft writes stay offline-testable and no non-existent client method is
+invented. `get_me`, `get_profile_photos`, `upload_file`, and `get_input_entity`
+are genuine high-level helpers and are used directly.
+
+Profile endpoints:
+
+- `GET /me` returns the signed-in account's own profile as an `AccountProfile`
+  (id, sanitized username/display name, `bio`, `is_bot`, `is_premium`,
+  `sanitized: true`). The `bio`/about text is **not** present on the `User`
+  that `get_me` returns, so this route additionally issues a
+  `users.GetFullUser` request and merges the `about` text from the full-user
+  record. This is the richer profile surface; `GET /accounts/{account}/me` is
+  the leaner account-lifecycle view of the same user and carries no `bio`. The
+  phone number is never read or returned.
+- `PATCH /me` updates the account's `first_name`, `last_name`, and/or `bio`;
+  only the fields present in the body change. An empty-string name is a
+  deliberate clear; an omitted field is left unchanged.
+- `PUT /me/username` sets the account's public username, or clears it when an
+  empty string is supplied.
+- `GET /me/privacy` returns the account's global privacy settings
+  (`account.GetGlobalPrivacySettings`) as a secret-free `PrivacySettings`
+  summary — a read-only helper for agents.
+- `PUT /me/photo` sets the profile photo from a local image file; the path is
+  confined inside the data directory exactly like the media surface.
+  `DELETE /me/photo` removes the current profile photo, reporting a no-op as
+  `deleted: false` when the account has none.
+
+Folder endpoints (Telegram "dialog filters"):
+
+- `GET /folders` lists the account's folders as `Folder` objects with stable
+  ids and sanitized titles. The implicit "All chats" folder is included with
+  `id` 0 and `is_default` true.
+- `POST /folders` creates a folder (`201`) with a title, optional include/
+  exclude chat-reference sets, and the structural dialog-filter flags. A fresh,
+  collision-free folder id is chosen from the current folder list.
+- `PATCH /folders/{folder_id}` updates a folder's title and/or membership;
+  omitted fields are carried forward unchanged. `POST /folders/reorder` sets
+  the folders' display order from a complete list of ids.
+- `DELETE /folders/{folder_id}` deletes a folder. An unknown folder id yields
+  `telegram_entity_not_found` (`404`); the default "All chats" folder cannot be
+  edited, reordered, or deleted.
+
+Draft endpoints:
+
+- `GET /drafts` lists the account's saved message drafts as `Draft` objects,
+  each carrying the chat id and sanitized body; empty drafts are omitted.
+- `PUT /chats/{chat_ref}/draft` saves a draft in a chat, replacing any
+  existing one, with an optional `reply_to` target.
+  `DELETE /chats/{chat_ref}/draft` clears a chat's draft.
+
+The profile-update, photo, folder-mutation, and draft-mutation endpoints
+perform externally visible Telegram actions, so each response names the
+`action` it performed (`profile_updated`, `username_updated`,
+`profile_photo_updated`, `profile_photo_deleted`, `folder_created`,
+`folder_updated`, `folders_reordered`, `folder_deleted`, `draft_saved`,
+`draft_cleared`) and returns the resolved stable ids so a CLI/skill can drive a
+human confirmation flow. Agent-supplied text (names, bio, folder titles, draft
+bodies) is sanitized before it crosses into a real Telegram action.
+
+Request models `UpdateProfileRequest`, `SetUsernameRequest`,
+`SetProfilePhotoRequest`, `CreateFolderRequest`, `UpdateFolderRequest`,
+`ReorderFoldersRequest`, and `SaveDraftRequest` (`extra="forbid"`) and response
+models `AccountProfile`, `ProfileUpdate`, `PrivacySettings`, `Folder`,
+`FolderChange`, `Draft`, and `DraftChange` (`extra="allow"`) live in
+`api/app/models.py`. The response models act as OpenAPI documentation aids; the
+`normalize.py` serializers remain the single source of truth for the payload
+shape.
+
 ## Sanitization and Serialization
 
 Every text field controlled by Telegram users is returned in a sanitized form
@@ -541,10 +621,12 @@ minimum:
 - Poll/question text and option labels.
 
 The serializers `user_to_dict`, `chat_to_dict`, `message_to_dict`,
-`media_to_dict`, `forward_to_dict`, and `me_to_safe_dict` produce JSON-safe
-dicts that each carry a `"sanitized": true` marker making the trust boundary
-explicit. Phone numbers are never read or returned, even when present on the
-underlying Telethon object.
+`media_to_dict`, `forward_to_dict`, `me_to_safe_dict`, `folder_to_dict`, and
+`draft_to_dict` produce JSON-safe dicts that each carry a `"sanitized": true`
+marker making the trust boundary explicit. `me_to_safe_dict` accepts an
+optional `about` keyword so the caller that has fetched the full user can add
+the sanitized `bio`. Phone numbers are never read or returned, even when
+present on the underlying Telethon object.
 
 ## OpenAPI
 

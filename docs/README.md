@@ -39,9 +39,13 @@ build the project from the current skeleton without guessing behavior.
   groups/channels, join/leave, list/invite members, manage admins, bans and
   restrictions, default permissions, slow mode, forum topics, and invite
   links (`/chats`).
+- `api/app/profile.py`: profile, folders, and drafts routers — read/update the
+  account's own profile, username, photo, and privacy settings; list/create/
+  update/reorder/delete dialog folders; and list/save/clear message drafts
+  (`/me`, `/folders`, `/drafts`, `/chats/{chat_ref}/draft`).
 - `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
   the client manager, the account endpoints, and the
-  chat/message/media/contacts/groups endpoints.
+  chat/message/media/contacts/groups/profile endpoints.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
   `tests`).

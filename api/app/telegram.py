@@ -46,7 +46,10 @@ from app.normalize import (
     EntityRefKind,
     chat_to_dict,
     confine_to_data_dir,
+    draft_to_dict,
     file_error,
+    folder_title_text,
+    folder_to_dict,
     guess_mime_type,
     invite_link_to_dict,
     looks_like_user,
@@ -75,6 +78,7 @@ __all__ = [
     "ContactRequestFactory",
     "BlockRequestFactory",
     "AdminRequestFactory",
+    "ProfileRequestFactory",
     "manager",
     "sanitize_text",
     "me_to_safe_dict",
@@ -114,6 +118,10 @@ class TelegramClient(Protocol):
     async def get_me(self) -> object: ...
 
     async def get_entity(self, ref: object) -> object: ...
+
+    async def get_input_entity(self, ref: object) -> object: ...
+
+    async def get_profile_photos(self, entity: object) -> object: ...
 
     async def send_file(self, entity: object, file: object) -> object: ...
 
@@ -172,6 +180,19 @@ BlockRequestFactory = Callable[[object, bool], object]
 # first argument is the operation name; the remaining keyword arguments carry
 # the already-resolved entities and validated parameters for that operation.
 AdminRequestFactory = Callable[..., object]
+
+# A factory builds one of the raw Telethon ``functions.account.*`` /
+# ``functions.photos.*`` / ``functions.messages.*`` requests the
+# profile/folders/drafts surface needs (update profile/username, upload/delete
+# profile photo, read global privacy, list/create/update/reorder/delete dialog
+# folders, list/save/clear drafts). Telethon's high-level client has no
+# convenience method for these, so each goes through this single
+# dispatch-by-``op`` factory. The real factory imports Telethon lazily; the
+# offline test suite injects a sentinel so every profile/folder/draft write
+# stays fully offline-testable. The first argument is the operation name; the
+# remaining keyword arguments carry the already-resolved entities and validated
+# parameters for that operation.
+ProfileRequestFactory = Callable[..., object]
 
 
 def _build_common_chats_request(user: object, limit: int) -> object:
@@ -501,6 +522,146 @@ def _build_banned_rights(
     )
 
 
+def _build_profile_request(op: str, **kwargs: object) -> object:
+    """Construct a real raw Telethon request for a profile/folder/draft op.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    ``op`` selects the request; the keyword arguments carry the already-
+    resolved entities and validated parameters. Every request class and field
+    name used below was verified against the installed Telethon: Telethon's
+    high-level client has no convenience method for these operations, so each
+    goes through a raw ``functions.account.*`` / ``functions.photos.*`` /
+    ``functions.messages.*`` request.
+
+    Supported ``op`` values and the Telethon request each builds:
+
+    * ``update_profile`` — ``account.UpdateProfileRequest`` (name and bio).
+    * ``get_full_user`` — ``users.GetFullUserRequest``. Fetches the full user
+      record; only the full record carries the ``about``/bio text, which a
+      plain ``get_me`` ``User`` never has.
+    * ``update_username`` — ``account.UpdateUsernameRequest``.
+    * ``upload_profile_photo`` — ``photos.UploadProfilePhotoRequest``.
+    * ``delete_photos`` — ``photos.DeletePhotosRequest``.
+    * ``get_global_privacy`` — ``account.GetGlobalPrivacySettingsRequest``.
+    * ``get_dialog_filters`` — ``messages.GetDialogFiltersRequest``.
+    * ``update_dialog_filter`` — ``messages.UpdateDialogFilterRequest``. When
+      ``delete`` is true the request carries no ``filter`` (Telegram deletes
+      the folder); otherwise a real ``DialogFilter`` is built here from the
+      supplied title, resolved include/exclude peers, and flag mapping so the
+      manager never constructs a Telethon type directly.
+    * ``reorder_dialog_filters`` — ``messages.UpdateDialogFiltersOrderRequest``.
+    * ``get_all_drafts`` — ``messages.GetAllDraftsRequest``.
+    * ``save_draft`` — ``messages.SaveDraftRequest``.
+    """
+    from telethon.tl.functions.account import (
+        GetGlobalPrivacySettingsRequest,
+        UpdateProfileRequest,
+        UpdateUsernameRequest,
+    )
+    from telethon.tl.functions.messages import (
+        GetAllDraftsRequest,
+        GetDialogFiltersRequest,
+        SaveDraftRequest,
+        UpdateDialogFilterRequest,
+        UpdateDialogFiltersOrderRequest,
+    )
+    from telethon.tl.functions.photos import (
+        DeletePhotosRequest,
+        UploadProfilePhotoRequest,
+    )
+    from telethon.tl.functions.users import GetFullUserRequest
+
+    if op == "update_profile":
+        # Only the fields explicitly supplied are forwarded; an omitted field
+        # stays ``None`` so Telegram leaves the current value untouched.
+        profile_kwargs: dict[str, object] = {}
+        for key in ("first_name", "last_name", "about"):
+            if kwargs.get(key) is not None:
+                profile_kwargs[key] = kwargs[key]
+        return UpdateProfileRequest(**profile_kwargs)  # type: ignore[arg-type]
+    if op == "get_full_user":
+        # The full-user record is the only place the account's ``about``/bio
+        # text lives; a plain ``get_me`` ``User`` never carries it. ``id`` is
+        # the resolved ``InputUser`` for the account (``"me"`` resolves to the
+        # account's own input self).
+        return GetFullUserRequest(id=kwargs["id"])
+    if op == "update_username":
+        return UpdateUsernameRequest(username=str(kwargs["username"]))
+    if op == "upload_profile_photo":
+        return UploadProfilePhotoRequest(file=kwargs["file"])
+    if op == "delete_photos":
+        return DeletePhotosRequest(id=list(kwargs["photos"]))  # type: ignore[arg-type]
+    if op == "get_global_privacy":
+        return GetGlobalPrivacySettingsRequest()
+    if op == "get_dialog_filters":
+        return GetDialogFiltersRequest()
+    if op == "update_dialog_filter":
+        folder_id = int(kwargs["id"])  # type: ignore[call-overload]
+        if kwargs.get("delete"):
+            # No ``filter`` deletes the folder; the id alone identifies it.
+            return UpdateDialogFilterRequest(id=folder_id, filter=None)
+        dialog_filter = _build_dialog_filter(
+            folder_id=folder_id,
+            title=str(kwargs.get("title") or ""),
+            include_peers=list(kwargs.get("include_peers") or []),  # type: ignore[arg-type]
+            exclude_peers=list(kwargs.get("exclude_peers") or []),  # type: ignore[arg-type]
+            flags=dict(kwargs.get("flags") or {}),  # type: ignore[arg-type]
+        )
+        return UpdateDialogFilterRequest(id=folder_id, filter=dialog_filter)
+    if op == "reorder_dialog_filters":
+        return UpdateDialogFiltersOrderRequest(
+            order=list(kwargs["order"])  # type: ignore[arg-type]
+        )
+    if op == "get_all_drafts":
+        return GetAllDraftsRequest()
+    if op == "save_draft":
+        draft_kwargs: dict[str, object] = {
+            "peer": kwargs["peer"],
+            "message": str(kwargs["message"]),
+        }
+        if kwargs.get("reply_to") is not None:
+            draft_kwargs["reply_to"] = kwargs["reply_to"]
+        return SaveDraftRequest(**draft_kwargs)  # type: ignore[arg-type]
+    raise ValueError(f"Unknown profile request op: {op}")
+
+
+def _build_dialog_filter(
+    *,
+    folder_id: int,
+    title: str,
+    include_peers: list[object],
+    exclude_peers: list[object],
+    flags: dict[str, bool],
+) -> object:
+    """Construct a real Telethon ``DialogFilter`` for a folder create/edit.
+
+    Telethon is imported lazily here. The folder ``title`` is wrapped in a
+    ``TextWithEntities`` because newer Telethon versions model
+    ``DialogFilter.title`` as a styled-text object rather than a bare string.
+    ``pinned_peers`` is always empty for an API-created folder; the inclusion
+    and exclusion peer lists carry the already-resolved ``InputPeer`` objects.
+    Every flag key is a verified ``DialogFilter`` field name.
+    """
+    from telethon.tl.types import DialogFilter, TextWithEntities
+
+    return DialogFilter(
+        id=folder_id,
+        title=TextWithEntities(text=title, entities=[]),
+        pinned_peers=[],
+        include_peers=list(include_peers),
+        exclude_peers=list(exclude_peers),
+        contacts=flags.get("contacts", False),
+        non_contacts=flags.get("non_contacts", False),
+        groups=flags.get("groups", False),
+        broadcasts=flags.get("broadcasts", False),
+        bots=flags.get("bots", False),
+        exclude_muted=flags.get("exclude_muted", False),
+        exclude_read=flags.get("exclude_read", False),
+        exclude_archived=flags.get("exclude_archived", False),
+    )
+
+
 def _build_telethon_client(cfg: Settings) -> TelegramClient:
     """Construct a real Telethon client from validated settings.
 
@@ -574,6 +735,7 @@ class TelegramClientManager:
         contact_request: ContactRequestFactory = _build_contact_request,
         block_request: BlockRequestFactory = _build_block_request,
         admin_request: AdminRequestFactory = _build_admin_request,
+        profile_request: ProfileRequestFactory = _build_profile_request,
     ) -> None:
         # ``client_factory`` is injectable so the offline test suite can
         # substitute a mock without importing or contacting Telethon.
@@ -595,6 +757,12 @@ class TelegramClientManager:
         # surface needs; it is injectable so every admin write stays offline-
         # testable without constructing real Telethon request objects.
         self._admin_request = admin_request
+        # ``profile_request`` builds the raw ``functions.account.*`` /
+        # ``functions.photos.*`` / ``functions.messages.*`` requests the
+        # profile/folders/drafts surface needs; it is injectable so every
+        # profile/folder/draft write stays offline-testable without
+        # constructing real Telethon request objects.
+        self._profile_request = profile_request
         self._accounts: dict[str, _AccountClient] = {}
 
     # --- account routing ---------------------------------------------------
@@ -2705,6 +2873,734 @@ class TelegramClientManager:
             "action": "invite_link_created",
             "chat_id": chat_id,
             "invite_link": invite_link_to_dict(result),
+        }
+
+
+    # --- profile, folders, and drafts --------------------------------------
+    #
+    # The profile/folders/drafts surface reads and updates the account's own
+    # profile (name, bio, username) and profile photo, manages Telegram dialog
+    # folders (list/create/update/reorder/delete), and manages message drafts
+    # (list/save/clear). Every method requires an authenticated session and
+    # maps Telethon/transport faults to a safe `ApiError`. The mutations
+    # sanitize any agent-supplied text before it crosses into the action and
+    # return a dict that names the action.
+    #
+    # Telethon API note: the high-level client exposes no convenience method
+    # for these operations, so each goes through a raw `functions.account.*` /
+    # `functions.photos.*` / `functions.messages.*` request built by the
+    # injectable `_profile_request` factory. Every request class was verified
+    # against the installed Telethon. `get_me`, `get_profile_photos`, and
+    # `upload_file` are genuine high-level helpers and are used directly.
+
+    # Reserved id range for folders. Telegram's own folder ids start at 2
+    # (0 = "All chats", 1 = "Archive"); a newly created folder picks the
+    # lowest free id at or above this floor so it never collides with the
+    # reserved ones or an existing folder.
+    _FOLDER_ID_FLOOR = 2
+    _FOLDER_ID_CEILING = 255
+
+    async def get_profile(
+        self, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Return the authenticated account's own profile as a safe dict.
+
+        Fetches the own user with ``get_me`` for the identity fields, then
+        issues ``users.GetFullUser`` for the ``about``/bio text — a plain
+        ``get_me`` ``User`` never carries the bio, so without the full-user
+        fetch the ``bio`` field would always be ``null``. The two results are
+        merged and normalized through :func:`me_to_safe_dict`. The phone
+        number is never read or returned. Requires an authenticated session.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> object:
+            return await client.get_me()
+
+        me = await self._run_telegram(account, "get profile", _fetch())
+        if me is None:
+            raise ApiError(
+                ErrorCode.telegram_auth_required,
+                "Telegram account is not authenticated.",
+                status_code=401,
+                details={"account": account},
+            )
+
+        about = await self._fetch_own_about(client, account)
+        return me_to_safe_dict(me, about=about)
+
+    async def _fetch_own_about(
+        self, client: TelegramClient, account: str
+    ) -> str | None:
+        """Fetch the account's own ``about``/bio text via ``users.GetFullUser``.
+
+        The bio is not present on the ``User`` object ``get_me`` returns; it
+        lives only on the full-user record. ``users.GetFullUser`` resolves to a
+        ``users.UserFull`` carrying the full record on ``.full_user``, whose
+        ``.about`` holds the bio. A bare object exposing ``.about`` is also
+        tolerated so the offline double can stay minimal. Returns ``None`` when
+        the bio is unset; a transient fetch failure is mapped to a safe error
+        like every other Telegram call.
+        """
+
+        async def _fetch() -> str | None:
+            request = self._profile_request("get_full_user", id="me")
+            result = await client(request)
+            # ``users.GetFullUser`` resolves to a ``users.UserFull`` carrying
+            # the full record on ``.full_user``; tolerate a bare object that
+            # exposes ``.about`` directly so the test double can stay minimal.
+            full_user = getattr(result, "full_user", result)
+            return getattr(full_user, "about", None)
+
+        return await self._run_telegram(account, "get profile bio", _fetch())
+
+    async def update_profile(
+        self,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        first_name: str | None = None,
+        last_name: str | None = None,
+        bio: str | None = None,
+    ) -> dict[str, object]:
+        """Update the account's own profile name and/or bio.
+
+        Only the fields explicitly supplied are changed; an omitted field
+        (``None``) leaves the current value untouched. ``first_name`` /
+        ``last_name`` / ``bio`` are agent-supplied and sanitized before they
+        cross into the Telegram action — an empty string clears a name field.
+        At least one field must be supplied. Returns a normalized result
+        naming the action and the profile after the change.
+        """
+        client = await self.require_authorized(account)
+        if first_name is None and last_name is None and bio is None:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Provide at least one profile field to update.",
+                status_code=400,
+            )
+        # Sanitize each supplied field. A supplied empty/blank name is a
+        # deliberate clear, so an empty string is preserved (not dropped to
+        # ``None``); ``sanitize_text`` returns ``None`` for empty input, so an
+        # empty-string clear is rebuilt explicitly.
+        update_kwargs: dict[str, object] = {}
+        if first_name is not None:
+            update_kwargs["first_name"] = sanitize_text(first_name) or ""
+        if last_name is not None:
+            update_kwargs["last_name"] = sanitize_text(last_name) or ""
+        if bio is not None:
+            update_kwargs["about"] = sanitize_text(bio, multiline=True) or ""
+
+        async def _update() -> object:
+            request = self._profile_request("update_profile", **update_kwargs)
+            return await client(request)
+
+        await self._run_telegram(account, "update profile", _update())
+        profile = await self.get_profile(account)
+        return {"action": "profile_updated", "profile": profile}
+
+    async def set_username(
+        self, username: str, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Set or clear the account's public username.
+
+        ``username`` is the agent-supplied new username; an empty string
+        clears the current username. A non-empty value is sanitized as a short
+        identity field before it crosses into the action. Returns a normalized
+        result naming the action and the profile after the change.
+        """
+        client = await self.require_authorized(account)
+        # An empty username is a deliberate clear; a non-empty one is
+        # sanitized. ``sanitize_text`` drops empty input to ``None``, so the
+        # clear case is rebuilt explicitly as an empty string.
+        clean = sanitize_text(username) or "" if username else ""
+
+        async def _update() -> object:
+            request = self._profile_request(
+                "update_username", username=clean
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "set username", _update())
+        profile = await self.get_profile(account)
+        return {"action": "username_updated", "profile": profile}
+
+    async def set_profile_photo(
+        self, path: object, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Set the account's profile photo from a local image file.
+
+        The path is resolved and confined inside the data directory exactly
+        like the media-upload surface, then uploaded with the high-level
+        ``upload_file`` helper and applied with a raw
+        ``photos.UploadProfilePhoto`` request. Returns a normalized result
+        naming the action and the profile after the change.
+        """
+        resolved = self._resolve_upload_path(path)
+        client = await self.require_authorized(account)
+
+        async def _set() -> object:
+            uploaded = await client.upload_file(resolved)
+            request = self._profile_request(
+                "upload_profile_photo", file=uploaded
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "set profile photo", _set())
+        profile = await self.get_profile(account)
+        return {"action": "profile_photo_updated", "profile": profile}
+
+    async def delete_profile_photo(
+        self, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Delete the account's current profile photo.
+
+        Fetches the account's own profile photos and deletes the most recent
+        one with a raw ``photos.DeletePhotos`` request. When the account has
+        no profile photo the call is a no-op reported with ``deleted: false``.
+        Returns a normalized result naming the action.
+        """
+        client = await self.require_authorized(account)
+
+        async def _delete() -> bool:
+            photos = await client.get_profile_photos("me")
+            photo_list = list(photos or [])
+            if not photo_list:
+                return False
+            # ``get_profile_photos`` yields the photos newest-first; the
+            # current profile photo is the first entry.
+            request = self._profile_request(
+                "delete_photos", photos=[photo_list[0]]
+            )
+            await client(request)
+            return True
+
+        deleted = await self._run_telegram(
+            account, "delete profile photo", _delete()
+        )
+        return {"action": "profile_photo_deleted", "deleted": bool(deleted)}
+
+    async def get_privacy(
+        self, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Return the account's global privacy settings as a safe dict.
+
+        A privacy-facing read helper: issues ``account.GetGlobalPrivacySettings``
+        and exposes only the account-wide privacy flags. No secrets are
+        involved. Requires an authenticated session.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> object:
+            request = self._profile_request("get_global_privacy")
+            return await client(request)
+
+        settings = await self._run_telegram(
+            account, "get privacy", _fetch()
+        )
+        return {
+            "archive_and_mute_new_noncontact_peers": bool(
+                getattr(
+                    settings,
+                    "archive_and_mute_new_noncontact_peers",
+                    False,
+                )
+            ),
+            "keep_archived_unmuted": bool(
+                getattr(settings, "keep_archived_unmuted", False)
+            ),
+            "keep_archived_folders": bool(
+                getattr(settings, "keep_archived_folders", False)
+            ),
+            "sanitized": True,
+        }
+
+    async def _fetch_dialog_filters(
+        self, client: TelegramClient, account: str
+    ) -> list[object]:
+        """Fetch the raw list of the account's dialog filters (folders).
+
+        Issues ``messages.GetDialogFilters``; the response is a
+        ``messages.DialogFilters`` carrying ``.filters`` (newer Telethon) — a
+        bare list is tolerated so the offline double can stay minimal.
+        """
+
+        async def _fetch() -> list[object]:
+            request = self._profile_request("get_dialog_filters")
+            result = await client(request)
+            filters = getattr(result, "filters", result)
+            return list(filters or [])
+
+        return await self._run_telegram(
+            account, "list folders", _fetch()
+        )
+
+    async def list_folders(
+        self, account: str = DEFAULT_ACCOUNT
+    ) -> list[dict[str, object]]:
+        """List the account's Telegram dialog folders as normalized dicts.
+
+        Issues ``messages.GetDialogFilters`` and serializes each folder
+        through :func:`folder_to_dict`. The implicit "All chats" folder is
+        included with id 0. Requires an authenticated session.
+        """
+        client = await self.require_authorized(account)
+        filters = await self._fetch_dialog_filters(client, account)
+        return [f for f in (folder_to_dict(x) for x in filters) if f]
+
+    @staticmethod
+    def _real_folder_ids(filters: list[object]) -> list[int]:
+        """Return the integer ids of the real (non-default) folders.
+
+        The implicit ``DialogFilterDefault`` carries no id; it is skipped so
+        the returned ids are only those of editable/deletable folders.
+        """
+        ids: list[int] = []
+        for flt in filters:
+            if type(flt).__name__ == "DialogFilterDefault":
+                continue
+            fid = _safe_int(getattr(flt, "id", None))
+            if fid is not None:
+                ids.append(fid)
+        return ids
+
+    def _next_folder_id(self, existing_ids: list[int]) -> int:
+        """Pick the lowest free folder id at or above the reserved floor.
+
+        Telegram reserves ids 0/1 for "All chats"/"Archive"; a new folder
+        takes the smallest id from the floor upward that no existing folder
+        uses, so create is deterministic and never collides.
+        """
+        used = set(existing_ids)
+        candidate = self._FOLDER_ID_FLOOR
+        while candidate in used:
+            candidate += 1
+        if candidate > self._FOLDER_ID_CEILING:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "The account has reached the maximum number of folders.",
+                status_code=400,
+            )
+        return candidate
+
+    async def _resolve_input_peers(
+        self, client: TelegramClient, refs: list[str]
+    ) -> list[object]:
+        """Resolve a list of chat references to Telethon input peers.
+
+        Folder membership is expressed as ``InputPeer`` objects, so each
+        reference is resolved with the high-level ``get_input_entity`` helper.
+        An unresolvable reference raises a safe ``telegram_entity_not_found``.
+        """
+        peers: list[object] = []
+        for ref in refs:
+            # Validate/classify the reference first so an empty or malformed
+            # token fails with ``validation_error`` rather than a Telethon
+            # exception; then resolve it to an input peer.
+            parsed = parse_entity_ref(ref)
+            lookup: object = (
+                parsed.as_int
+                if parsed.kind is EntityRefKind.id
+                else parsed.value
+            )
+            try:
+                peer = await client.get_input_entity(lookup)
+            except ApiError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - mapped to a safe error
+                logger.info(
+                    "Folder peer resolution failed for a %s reference",
+                    parsed.kind.value,
+                )
+                name = type(exc).__name__
+                if name in {
+                    "UsernameNotOccupiedError",
+                    "UsernameInvalidError",
+                    "PeerIdInvalidError",
+                    "ChannelPrivateError",
+                    "ValueError",
+                    "TypeError",
+                }:
+                    raise ApiError(
+                        ErrorCode.telegram_entity_not_found,
+                        "A chat referenced by the folder could not be found.",
+                        status_code=404,
+                        details={"ref_kind": parsed.kind.value},
+                    ) from None
+                raise _safe_telegram_error(exc) from None
+            peers.append(peer)
+        return peers
+
+    async def create_folder(
+        self,
+        title: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        include: list[str] | None = None,
+        exclude: list[str] | None = None,
+        flags: dict[str, bool] | None = None,
+    ) -> dict[str, object]:
+        """Create a new Telegram dialog folder.
+
+        ``title`` is agent-supplied and sanitized as a short identity field
+        before it crosses into the action. ``include`` / ``exclude`` are chat
+        references resolved to input peers; ``flags`` carries the structural
+        dialog-filter flags. A fresh, collision-free folder id is chosen from
+        the current folder list. Returns a normalized result naming the action
+        and the new folder's metadata.
+        """
+        client = await self.require_authorized(account)
+        clean_title = sanitize_text(title)
+        if not clean_title:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Folder title is empty after sanitization.",
+                status_code=400,
+            )
+        existing = await self._fetch_dialog_filters(client, account)
+        # Benign TOCTOU: the free id is chosen from the folder list fetched
+        # here, then the create is a separate request. A concurrent client
+        # could claim the same id in between. Acceptable for the single-account
+        # v1 surface; if it ever matters, Telegram itself rejects a duplicate
+        # filter id, so the create would surface a safe error rather than
+        # silently corrupt state.
+        folder_id = self._next_folder_id(self._real_folder_ids(existing))
+        include_peers = await self._resolve_input_peers(
+            client, include or []
+        )
+        exclude_peers = await self._resolve_input_peers(
+            client, exclude or []
+        )
+
+        async def _create() -> object:
+            request = self._profile_request(
+                "update_dialog_filter",
+                id=folder_id,
+                title=clean_title,
+                include_peers=include_peers,
+                exclude_peers=exclude_peers,
+                flags=flags or {},
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "create folder", _create())
+        folder = {
+            "id": folder_id,
+            "title": clean_title,
+            "is_default": False,
+            "sanitized": True,
+        }
+        return {
+            "action": "folder_created",
+            "folder_id": folder_id,
+            "folder": folder,
+        }
+
+    @staticmethod
+    def _find_folder(
+        filters: list[object], folder_id: int
+    ) -> object | None:
+        """Return the dialog filter with ``folder_id``, or ``None`` if absent.
+
+        The implicit ``DialogFilterDefault`` is skipped: it has no id and is
+        never an editable/deletable target.
+        """
+        for flt in filters:
+            if type(flt).__name__ == "DialogFilterDefault":
+                continue
+            if _safe_int(getattr(flt, "id", None)) == folder_id:
+                return flt
+        return None
+
+    @staticmethod
+    def _folder_flags(folder: object) -> dict[str, bool]:
+        """Extract the structural dialog-filter flags from an existing folder.
+
+        Used when an update leaves the flags untouched: the current values are
+        carried forward so an edit does not silently reset them.
+        """
+        keys = (
+            "contacts",
+            "non_contacts",
+            "groups",
+            "broadcasts",
+            "bots",
+            "exclude_muted",
+            "exclude_read",
+            "exclude_archived",
+        )
+        return {k: bool(getattr(folder, k, False)) for k in keys}
+
+    async def update_folder(
+        self,
+        folder_id: int,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        title: str | None = None,
+        include: list[str] | None = None,
+        exclude: list[str] | None = None,
+    ) -> dict[str, object]:
+        """Update an existing Telegram dialog folder.
+
+        Only the supplied fields change: an omitted ``title`` keeps the current
+        title, and an omitted ``include`` / ``exclude`` keeps the current peer
+        set. ``title`` is sanitized before it crosses into the action. The
+        folder must already exist; an unknown id raises
+        ``telegram_entity_not_found``. The default "All chats" folder cannot
+        be edited. Returns a normalized result naming the action.
+        """
+        client = await self.require_authorized(account)
+        if folder_id <= 0:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "The default folder cannot be edited.",
+                status_code=400,
+            )
+        existing = await self._fetch_dialog_filters(client, account)
+        current = self._find_folder(existing, folder_id)
+        if current is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested folder could not be found.",
+                status_code=404,
+                details={"folder_id": folder_id},
+            )
+        # Carry the current title forward when none is supplied; sanitize a
+        # supplied one and reject an empty result.
+        if title is not None:
+            clean_title = sanitize_text(title)
+            if not clean_title:
+                raise ApiError(
+                    ErrorCode.validation_error,
+                    "Folder title is empty after sanitization.",
+                    status_code=400,
+                )
+        else:
+            clean_title = folder_title_text(
+                getattr(current, "title", None)
+            ) or ""
+
+        # Resolve a supplied include/exclude set; otherwise carry the current
+        # peers forward unchanged.
+        if include is not None:
+            include_peers = await self._resolve_input_peers(client, include)
+        else:
+            include_peers = list(getattr(current, "include_peers", None) or [])
+        if exclude is not None:
+            exclude_peers = await self._resolve_input_peers(client, exclude)
+        else:
+            exclude_peers = list(getattr(current, "exclude_peers", None) or [])
+
+        async def _update() -> object:
+            request = self._profile_request(
+                "update_dialog_filter",
+                id=folder_id,
+                title=clean_title,
+                include_peers=include_peers,
+                exclude_peers=exclude_peers,
+                flags=self._folder_flags(current),
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "update folder", _update())
+        folder = {
+            "id": folder_id,
+            "title": clean_title or None,
+            "is_default": False,
+            "sanitized": True,
+        }
+        return {
+            "action": "folder_updated",
+            "folder_id": folder_id,
+            "folder": folder,
+        }
+
+    async def reorder_folders(
+        self, order: list[int], account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Reorder the account's Telegram dialog folders.
+
+        ``order`` is the complete list of folder ids in their new display
+        order. Every id must name an existing folder; an unknown id raises
+        ``telegram_entity_not_found``. Returns a normalized result naming the
+        action and the order now in effect.
+        """
+        client = await self.require_authorized(account)
+        existing = await self._fetch_dialog_filters(client, account)
+        known = set(self._real_folder_ids(existing))
+        unknown = [fid for fid in order if fid not in known]
+        if unknown:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "One or more folder ids in the order do not exist.",
+                status_code=404,
+                details={"unknown_folder_ids": unknown},
+            )
+
+        async def _reorder() -> object:
+            request = self._profile_request(
+                "reorder_dialog_filters", order=list(order)
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "reorder folders", _reorder())
+        return {"action": "folders_reordered", "order": list(order)}
+
+    async def delete_folder(
+        self, folder_id: int, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Delete a Telegram dialog folder.
+
+        The folder must already exist; an unknown id raises
+        ``telegram_entity_not_found``. The default "All chats" folder cannot
+        be deleted. Issues ``messages.UpdateDialogFilter`` with no filter,
+        which Telegram interprets as a deletion. Returns a normalized result
+        naming the action.
+        """
+        client = await self.require_authorized(account)
+        if folder_id <= 0:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "The default folder cannot be deleted.",
+                status_code=400,
+            )
+        existing = await self._fetch_dialog_filters(client, account)
+        if self._find_folder(existing, folder_id) is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested folder could not be found.",
+                status_code=404,
+                details={"folder_id": folder_id},
+            )
+
+        async def _delete() -> object:
+            request = self._profile_request(
+                "update_dialog_filter", id=folder_id, delete=True
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "delete folder", _delete())
+        return {"action": "folder_deleted", "folder_id": folder_id}
+
+    @staticmethod
+    def _peer_id(peer: object) -> int | None:
+        """Resolve a Telethon ``Peer`` / entity to its stable chat id.
+
+        ``GetAllDrafts`` pairs each draft with a ``Peer`` (``PeerUser`` /
+        ``PeerChat`` / ``PeerChannel``); the concrete id lives on a different
+        attribute per type. This reads whichever is present so the draft's
+        ``chat_id`` is stable. A bare ``id`` attribute is also honored so the
+        offline double can stay minimal.
+        """
+        for attr in ("user_id", "chat_id", "channel_id", "id"):
+            value = _safe_int(getattr(peer, attr, None))
+            if value is not None:
+                return value
+        return None
+
+    async def list_drafts(
+        self, account: str = DEFAULT_ACCOUNT
+    ) -> list[dict[str, object]]:
+        """List the account's saved message drafts as normalized dicts.
+
+        Issues ``messages.GetAllDrafts``; the response is an ``Updates`` object
+        whose ``.updates`` list carries ``UpdateDraftMessage`` items, each
+        pairing a peer with a draft. Each draft is serialized through
+        :func:`draft_to_dict`; empty drafts are dropped. Requires an
+        authenticated session.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> list[object]:
+            request = self._profile_request("get_all_drafts")
+            result = await client(request)
+            # ``GetAllDrafts`` resolves to an ``Updates`` carrying the drafts
+            # on ``.updates``; tolerate a bare list so the double stays minimal.
+            updates = getattr(result, "updates", result)
+            return list(updates or [])
+
+        updates = await self._run_telegram(account, "list drafts", _fetch())
+        drafts: list[dict[str, object]] = []
+        for update in updates:
+            # Each ``UpdateDraftMessage`` carries ``.peer`` and ``.draft``.
+            peer_id = self._peer_id(getattr(update, "peer", None))
+            serialized = draft_to_dict(
+                peer_id, getattr(update, "draft", None)
+            )
+            if serialized is not None:
+                drafts.append(serialized)
+        return drafts
+
+    async def save_draft(
+        self,
+        chat_ref: str,
+        text: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        reply_to: int | None = None,
+    ) -> dict[str, object]:
+        """Save a message draft in a chat.
+
+        ``text`` is the agent-supplied draft body, sanitized as multi-line
+        free text before it crosses into the action; an empty result after
+        cleaning is rejected. ``reply_to`` optionally threads the draft under
+        an existing message. Returns a normalized result naming the action and
+        the saved draft.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+        clean = sanitize_text(text, multiline=True)
+        if not clean:
+            raise ApiError(
+                ErrorCode.validation_error,
+                "Draft text is empty after sanitization.",
+                status_code=400,
+            )
+
+        async def _save() -> object:
+            request = self._profile_request(
+                "save_draft",
+                peer=entity,
+                message=clean,
+                reply_to=reply_to,
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "save draft", _save())
+        chat_id = _safe_int(getattr(entity, "id", None))
+        return {
+            "action": "draft_saved",
+            "chat_id": chat_id,
+            "draft": {
+                "chat_id": chat_id,
+                "text": clean,
+                "reply_to_message_id": reply_to,
+                "sanitized": True,
+            },
+        }
+
+    async def clear_draft(
+        self, chat_ref: str, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Clear any saved message draft in a chat.
+
+        Issues ``messages.SaveDraft`` with an empty body, which Telegram
+        interprets as removing the draft. Returns a normalized result naming
+        the action; ``draft`` is ``null`` because nothing remains saved.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _clear() -> object:
+            request = self._profile_request(
+                "save_draft", peer=entity, message="", reply_to=None
+            )
+            return await client(request)
+
+        await self._run_telegram(account, "clear draft", _clear())
+        return {
+            "action": "draft_cleared",
+            "chat_id": _safe_int(getattr(entity, "id", None)),
+            "draft": None,
         }
 
 

@@ -896,7 +896,9 @@ def invite_link_to_dict(invite: object) -> dict[str, object] | None:
     }
 
 
-def me_to_safe_dict(me: object) -> dict[str, object]:
+def me_to_safe_dict(
+    me: object, *, about: object = None
+) -> dict[str, object]:
     """Normalize a Telethon ``User`` (the own account) into a safe dict.
 
     Unlike :func:`user_to_dict`, the own account must always exist when a
@@ -904,6 +906,14 @@ def me_to_safe_dict(me: object) -> dict[str, object]:
     Telegram-side failure (``telegram_error``) rather than yielding ``None``.
     The returned shape matches the :class:`~app.models.AccountUser` model.
     The phone number is intentionally never read or returned.
+
+    ``about``/bio is never present on the ``User`` object ``get_me`` returns;
+    it lives only on the full-user record (``users.GetFullUser``). The caller
+    that has fetched the full user passes the bio explicitly via the ``about``
+    keyword; when given it is sanitized as free text and added under ``bio``.
+    When ``about`` is omitted — e.g. the account-lifecycle ``/accounts/.../me``
+    surface, which does not fetch the full user — the ``bio`` field is simply
+    absent.
     """
     user_id = _safe_int(getattr(me, "id", None))
     if user_id is None:
@@ -912,12 +922,114 @@ def me_to_safe_dict(me: object) -> dict[str, object]:
             "Telegram returned an unexpected account object.",
             status_code=502,
         )
-    return {
+    result: dict[str, object] = {
         "id": user_id,
         "username": sanitize_text(getattr(me, "username", None)),
         "first_name": sanitize_text(getattr(me, "first_name", None)),
         "last_name": sanitize_text(getattr(me, "last_name", None)),
         "is_bot": bool(getattr(me, "bot", False)),
         "is_premium": bool(getattr(me, "premium", False)),
+        "sanitized": True,
+    }
+    if about is not None:
+        result["bio"] = sanitize_text(about, multiline=True)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Profile, folder, and draft serialization
+# ---------------------------------------------------------------------------
+#
+# These cover the profile/folders/drafts surface. A dialog folder (Telegram
+# "dialog filter") and a message draft both carry user-controlled text — the
+# folder title and the draft body — so it is sanitized here, and each result
+# carries the ``sanitized: true`` marker like every other serializer. A
+# ``None`` input yields ``None`` so callers can drop an unusable entry.
+
+
+def folder_title_text(title: object) -> str | None:
+    """Extract a folder's title from either a plain string or ``TextWithEntities``.
+
+    Newer Telethon versions model a ``DialogFilter.title`` as a
+    ``TextWithEntities`` object carrying the string on ``.text``; older ones
+    use a bare string. Both are handled, and the result is sanitized as a
+    short identity field.
+
+    Public because :mod:`app.telegram` reuses it when carrying an unchanged
+    folder title forward on an update.
+    """
+    if title is None:
+        return None
+    # ``TextWithEntities`` carries the string on ``.text``; a bare string has
+    # no such attribute and is used directly.
+    text = getattr(title, "text", title)
+    return sanitize_text(text)
+
+
+def folder_to_dict(folder: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``DialogFilter`` into a safe dict.
+
+    Telethon's ``messages.GetDialogFilters`` resolves to a
+    ``messages.DialogFilters`` carrying a ``.filters`` list of
+    ``DialogFilter`` / ``DialogFilterChatlist`` / ``DialogFilterDefault``
+    objects. ``DialogFilterDefault`` is the implicit "All chats" folder: it
+    carries no id or title and is reported with ``id`` 0 and a ``null``
+    title. A real folder carries an integer ``id`` and a title (a plain
+    string or a ``TextWithEntities``); the title is attacker-controlled and
+    sanitized. The structural inclusion flags are passed through. Returns
+    ``None`` for a ``None`` input.
+    """
+    if folder is None:
+        return None
+    name = type(folder).__name__
+    if name == "DialogFilterDefault":
+        # The implicit, un-deletable "All chats" folder. It has no id/title.
+        return {
+            "id": 0,
+            "title": None,
+            "is_default": True,
+            "emoticon": None,
+            "include_count": 0,
+            "exclude_count": 0,
+            "pinned_count": 0,
+            "sanitized": True,
+        }
+    return {
+        "id": _safe_int(getattr(folder, "id", None)),
+        "title": folder_title_text(getattr(folder, "title", None)),
+        "is_default": False,
+        "emoticon": sanitize_text(getattr(folder, "emoticon", None)),
+        "include_count": len(getattr(folder, "include_peers", None) or []),
+        "exclude_count": len(getattr(folder, "exclude_peers", None) or []),
+        "pinned_count": len(getattr(folder, "pinned_peers", None) or []),
+        "sanitized": True,
+    }
+
+
+def draft_to_dict(peer_id: object, draft: object) -> dict[str, object] | None:
+    """Normalize a Telethon draft into a safe dict.
+
+    Telethon's ``messages.GetAllDrafts`` resolves to an ``Updates`` object
+    whose ``.updates`` list carries ``UpdateDraftMessage`` items, each
+    pairing a ``peer`` with a ``DraftMessage`` (or ``DraftMessageEmpty``).
+    ``peer_id`` is the already-resolved stable chat id; ``draft`` is the
+    ``DraftMessage``. The draft body is attacker-controlled and sanitized as
+    free text. Returns ``None`` when there is no usable draft (an empty draft
+    or one with no text after sanitization) so the listing drops it.
+    """
+    if draft is None:
+        return None
+    # ``DraftMessageEmpty`` carries no message body.
+    raw_text = getattr(draft, "message", None)
+    text = sanitize_text(raw_text, multiline=True)
+    if not text:
+        return None
+    return {
+        "chat_id": _safe_int(peer_id),
+        "text": text,
+        "date": _isoformat(getattr(draft, "date", None)),
+        "reply_to_message_id": _safe_int(
+            getattr(getattr(draft, "reply_to", None), "reply_to_msg_id", None)
+        ),
         "sanitized": True,
     }

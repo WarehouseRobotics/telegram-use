@@ -27,6 +27,7 @@ from app.groups import router as groups_router
 from app.media import chat_media_router
 from app.media import router as media_router
 from app.models import ErrorEnvelope, HealthData, SuccessEnvelope
+from app.profile import drafts_router, folders_router, profile_router
 from app.telegram import manager as telegram_manager
 
 logger = logging.getLogger("telegram_client_api")
@@ -178,6 +179,27 @@ def create_app() -> FastAPI:
                     "topics and invite links."
                 ),
             },
+            {
+                "name": "profile",
+                "description": (
+                    "Account profile: read and update the account's own "
+                    "profile, username, and photo, and read the account's "
+                    "global privacy settings."
+                ),
+            },
+            {
+                "name": "folders",
+                "description": (
+                    "Telegram dialog folders: list, create, update, reorder, "
+                    "and delete folders, and list saved message drafts."
+                ),
+            },
+            {
+                "name": "drafts",
+                "description": (
+                    "Message drafts: save and clear the draft for a chat."
+                ),
+            },
         ],
     )
 
@@ -286,6 +308,12 @@ def create_app() -> FastAPI:
     # --- group and channel administration routes ---------------------------
 
     app.include_router(groups_router, responses=COMMON_ERROR_RESPONSES)
+
+    # --- profile, folders, and drafts routes -------------------------------
+
+    app.include_router(profile_router, responses=COMMON_ERROR_RESPONSES)
+    app.include_router(folders_router, responses=COMMON_ERROR_RESPONSES)
+    app.include_router(drafts_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 
