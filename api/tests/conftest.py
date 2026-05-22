@@ -274,6 +274,175 @@ class FakeContactsFound:
         self.users = users
 
 
+class FakeParticipant:
+    """A stand-in for a Telethon channel/chat participant object.
+
+    The manager's ``participant_to_dict`` derives a member's role structurally
+    from the participant object's class name (``creator``/``admin``/
+    ``banned``/...). Real ``get_participants`` yields ``User`` objects that
+    carry the underlying participant on ``.participant``; :class:`FakeMember`
+    mirrors that, wrapping one of these. The class name is chosen so the
+    structural ``role`` check fires the same way it does against Telethon's
+    real ``ChannelParticipant*`` types.
+    """
+
+    def __init__(
+        self, *, kind: str = "member", view_messages: bool = True
+    ) -> None:
+        # ``kind`` picks the simulated Telethon class name; the instance's
+        # ``__class__.__name__`` is rewritten so ``participant_role`` classifies
+        # it without importing Telethon's participant types.
+        names = {
+            "creator": "ChannelParticipantCreator",
+            "admin": "ChannelParticipantAdmin",
+            "banned": "ChannelParticipantBanned",
+            "member": "ChannelParticipant",
+        }
+        self.__class__ = type(names.get(kind, "ChannelParticipant"), (object,), {})
+        if kind == "banned":
+            # A banned participant carries ``banned_rights``; ``view_messages``
+            # distinguishes a full ban from a restriction.
+            self.banned_rights = type(
+                "FakeBannedRights", (), {"view_messages": view_messages}
+            )()
+
+
+class FakeMember:
+    """A stand-in for a ``User`` yielded by Telethon's ``get_participants``.
+
+    Telethon's high-level ``get_participants`` returns ``User`` objects, each
+    with the underlying ``ChannelParticipant`` attached on ``.participant``.
+    This double carries the user identity fields ``user_to_dict`` reads plus a
+    ``.participant`` so ``participant_to_dict`` can derive the role.
+    """
+
+    def __init__(
+        self,
+        *,
+        user_id: int = 1,
+        username: str | None = "member",
+        first_name: str | None = "Member",
+        role: str = "member",
+    ) -> None:
+        self.id = user_id
+        self.username = username
+        self.first_name = first_name
+        self.last_name = None
+        self.bot = False
+        self.premium = False
+        self.phone = None
+        self.contact = False
+        self.participant = FakeParticipant(kind=role)
+
+
+class FakeForumTopic:
+    """A minimal stand-in for a Telethon ``ForumTopic`` object.
+
+    ``topic_to_dict`` reads the id, title, and the ``closed``/``hidden`` flags.
+    """
+
+    def __init__(
+        self,
+        *,
+        topic_id: int = 1,
+        title: str | None = "General",
+        closed: bool = False,
+        hidden: bool = False,
+    ) -> None:
+        self.id = topic_id
+        self.title = title
+        self.closed = closed
+        self.hidden = hidden
+        self.icon_color = None
+        self.top_message = None
+
+
+class FakeForumTopics:
+    """A stand-in for a Telethon ``messages.ForumTopics`` response.
+
+    The real ``messages.GetForumTopics`` request resolves to an object carrying
+    the topics on ``.topics``; the manager reads that attribute.
+    """
+
+    def __init__(self, topics: list[object]) -> None:
+        self.topics = topics
+
+
+class FakeExportedInvite:
+    """A stand-in for a Telethon ``ChatInviteExported`` object.
+
+    ``invite_link_to_dict`` reads the ``.link`` string plus the
+    ``revoked``/``usage_limit``/``title`` fields.
+    """
+
+    def __init__(
+        self,
+        *,
+        link: str = "https://t.me/+fakehash",
+        revoked: bool = False,
+        usage_limit: int | None = None,
+        title: str | None = None,
+        permanent: bool = True,
+    ) -> None:
+        self.link = link
+        self.revoked = revoked
+        self.usage_limit = usage_limit
+        self.usage = None
+        self.expire_date = None
+        self.title = title
+        self.permanent = permanent
+
+
+class FakeExportedInvites:
+    """A stand-in for a Telethon ``messages.ExportedChatInvites`` response.
+
+    The real ``messages.GetExportedChatInvites`` request resolves to an object
+    carrying the invites on ``.invites``; the manager reads that attribute.
+    """
+
+    def __init__(self, invites: list[object]) -> None:
+        self.invites = invites
+
+
+class FakeCreatedChats:
+    """A stand-in for the ``Updates`` returned by create-chat/channel requests.
+
+    The real ``CreateChat``/``CreateChannel`` requests resolve to an ``Updates``
+    object carrying the new peer on ``.chats``; the manager reads that
+    attribute. ``join``-by-invite responses are also ``Updates`` with a
+    ``.chats`` list, so this double serves both.
+    """
+
+    def __init__(self, chats: list[object]) -> None:
+        self.chats = chats
+
+
+class FakeUpdateMessageID:
+    """A stand-in for a Telethon ``UpdateMessageID``.
+
+    Telegram echoes the id of a freshly created message (including the
+    service message that opens a forum topic) inside ``Updates.updates`` as
+    an ``UpdateMessageID`` carrying ``id`` and the ``random_id`` from the
+    originating request.
+    """
+
+    def __init__(self, *, id: int, random_id: int) -> None:
+        self.id = id
+        self.random_id = random_id
+
+
+class FakeCreatedTopic:
+    """A stand-in for the ``Updates`` returned by ``CreateForumTopic``.
+
+    The real request resolves to an ``Updates`` object with no top-level id;
+    the new topic's id surfaces inside the ``.updates`` list as an
+    ``UpdateMessageID``. The manager matches that update by ``random_id``.
+    """
+
+    def __init__(self, updates: list[object]) -> None:
+        self.updates = updates
+
+
 class FakeTelethonClient:
     """In-memory Telethon client double.
 
@@ -313,6 +482,13 @@ class FakeTelethonClient:
         get_contacts_error: BaseException | None = None,
         contact_mutation_error: BaseException | None = None,
         block_error: BaseException | None = None,
+        participants: list[object] | None = None,
+        get_participants_error: BaseException | None = None,
+        topics: list[object] | None = None,
+        invite_links: list[object] | None = None,
+        created_chats: list[object] | None = None,
+        created_topic_id: int | None = 4242,
+        admin_error: BaseException | None = None,
     ) -> None:
         self._authorized = authorized
         self._me = me if me is not None else FakeUser()
@@ -362,6 +538,21 @@ class FakeTelethonClient:
         self._get_contacts_error = get_contacts_error
         self._contact_mutation_error = contact_mutation_error
         self._block_error = block_error
+        # Group/channel administration fixtures. ``participants`` is what the
+        # high-level ``get_participants`` helper yields; ``topics``,
+        # ``invite_links``, and ``created_chats`` are what the matching raw
+        # requests resolve to. ``admin_error`` is raised from every raw admin
+        # request so a single kwarg can script a permission/flood failure for
+        # any admin write.
+        self._participants = participants or []
+        self._get_participants_error = get_participants_error
+        self._topics = topics or []
+        self._invite_links = invite_links or []
+        self._created_chats = created_chats or []
+        # The topic id the fake ``CreateForumTopic`` result reports back via a
+        # matching ``UpdateMessageID``; ``None`` scripts the no-match path.
+        self._created_topic_id = created_topic_id
+        self._admin_error = admin_error
         # Call counters / argument captures for assertions.
         self.connect_calls = 0
         self.disconnect_calls = 0
@@ -600,6 +791,38 @@ class FakeTelethonClient:
             handle.write(self._downloaded_bytes)
         return path
 
+    async def get_participants(
+        self,
+        entity: object,
+        *,
+        limit: int | None = None,
+        search: str = "",
+        filter: object | None = None,
+        aggressive: bool = False,
+    ) -> list[object]:
+        """Stand-in for Telethon's high-level ``get_participants`` helper.
+
+        This helper genuinely exists on ``telethon.TelegramClient`` (verified
+        by introspection), so the manager calls it directly rather than going
+        through a raw request. The double yields the scripted member list,
+        applying the optional name ``search`` filter and the ``limit`` the same
+        way the real helper does.
+        """
+        if self._get_participants_error is not None:
+            raise self._get_participants_error
+        pool = list(self._participants)
+        if search:
+            needle = search.lower()
+            pool = [
+                p
+                for p in pool
+                if needle in str(getattr(p, "first_name", "") or "").lower()
+                or needle in str(getattr(p, "username", "") or "").lower()
+            ]
+        if limit is not None:
+            pool = pool[:limit]
+        return pool
+
     async def __call__(self, request: object) -> object:
         """Stand-in for invoking a raw Telethon request.
 
@@ -644,6 +867,55 @@ class FakeTelethonClient:
                 raise self._block_error
             # The real ``Block``/``Unblock`` resolve to a bare ``True``.
             return True
+        if isinstance(request, dict) and request.get("kind") == "admin":
+            # All group/channel administration raw requests are dispatched
+            # here. ``op`` selects which kind of result the real Telethon
+            # request would resolve to. ``_admin_error`` scripts a single
+            # failure point for any admin write so permission/flood cases can
+            # be exercised offline.
+            if self._admin_error is not None:
+                raise self._admin_error
+            op = request.get("op")
+            if op in ("create_channel", "create_chat", "join", "import_invite"):
+                # ``CreateChat``/``CreateChannel``/``ImportChatInvite`` resolve
+                # to an ``Updates`` carrying the new/joined peer on ``.chats``.
+                return FakeCreatedChats(list(self._created_chats))
+            if op == "get_topics":
+                # ``GetForumTopics`` resolves to ``messages.ForumTopics``.
+                return FakeForumTopics(list(self._topics))
+            if op == "get_invites":
+                # ``GetExportedChatInvites`` resolves to
+                # ``messages.ExportedChatInvites``.
+                return FakeExportedInvites(list(self._invite_links))
+            if op == "export_invite":
+                # ``ExportChatInvite`` resolves to a ``ChatInviteExported``;
+                # the scripted single link (if any) is returned.
+                return (
+                    self._invite_links[0]
+                    if self._invite_links
+                    else FakeExportedInvite()
+                )
+            if op == "create_topic":
+                # ``CreateForumTopic`` resolves to an ``Updates`` whose
+                # ``.updates`` list carries an ``UpdateMessageID`` echoing the
+                # request's ``random_id``; the manager matches on it to learn
+                # the new topic's id. ``_created_topic_id`` lets a test script
+                # the id (or ``None`` to exercise the no-match path).
+                if self._created_topic_id is None:
+                    return FakeCreatedTopic([])
+                return FakeCreatedTopic(
+                    [
+                        FakeUpdateMessageID(
+                            id=self._created_topic_id,
+                            random_id=request.get("random_id"),
+                        )
+                    ]
+                )
+            # Every other admin op (leave, invite, edit_admin, edit_chat_admin,
+            # edit_banned, default_permissions, slow_mode, delete_chat_user,
+            # add_chat_user) resolves to an ``Updates``/bare value the manager
+            # ignores; a truthy object suffices.
+            return object()
         if self._common_chats_error is not None:
             raise self._common_chats_error
         return FakeCommonChats(list(self._common_chats))

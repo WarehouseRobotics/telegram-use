@@ -118,7 +118,9 @@ consistent. It owns three groups of helpers:
 - **Entity resolution** — `parse_entity_ref` / `resolve_entity` classify and
   resolve a `chat_ref` / `user_ref` token.
 - **Serialization** — `user_to_dict`, `chat_to_dict`, `message_to_dict`,
-  `media_to_dict`, `forward_to_dict`, and `me_to_safe_dict` produce safe dicts.
+  `media_to_dict`, `forward_to_dict`, `me_to_safe_dict`, and the group-admin
+  serializers (`participant_to_dict`, `topic_to_dict`, `invite_link_to_dict`,
+  with the `participant_role` classifier) produce safe dicts.
 - **Local file-path confinement** — `confine_to_data_dir`, `file_error`, and
   `guess_mime_type` back the media surface (see "File-Path Confinement" below).
 
@@ -191,8 +193,12 @@ non-sensitive identity fields (a `User` passed to `chat_to_dict` is delegated to
 `user_to_dict`); `message_to_dict` sanitizes the body/caption as free text and
 summarizes attached media and forwarded metadata; `media_to_dict` reports type,
 MIME type, size, and a path-free filename; `forward_to_dict` sanitizes the
-attacker-controlled origin name and post author. None of the serializers ever
-read or return a phone number, even when present on a Telethon object.
+attacker-controlled origin name and post author. The group-admin slice adds
+`participant_to_dict` (a member plus a `role` classified structurally by
+`participant_role` into creator/admin/member/restricted/banned),
+`topic_to_dict`, and `invite_link_to_dict`, each sanitizing its
+attacker-controlled text. None of the serializers ever read or return a phone
+number, even when present on a Telethon object.
 
 ### File-Path Confinement
 

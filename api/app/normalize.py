@@ -780,6 +780,122 @@ def message_to_dict(message: object) -> dict[str, object] | None:
     }
 
 
+# ---------------------------------------------------------------------------
+# Group / channel administration serialization
+# ---------------------------------------------------------------------------
+#
+# The administration surface adds three more serializers: one for a chat
+# participant (a member with a role), one for a forum topic, and one for an
+# invite link. They follow the same contract as the serializers above —
+# user-controlled text is sanitized, the result carries ``sanitized: true``,
+# and a ``None`` input yields ``None`` so callers can serialize an absent value
+# without a branch.
+
+
+def participant_role(participant: object) -> str:
+    """Classify a Telethon channel/chat participant into a stable role string.
+
+    Telethon exposes several ``ChannelParticipant*`` / ``ChatParticipant*``
+    subclasses. Rather than importing each type, the role is derived
+    structurally from the class name so the offline test doubles work the same
+    way: a creator, an admin, a banned user, a restricted user, or a plain
+    member. An unrecognized shape falls back to ``member``.
+    """
+    name = type(participant).__name__
+    lowered = name.lower()
+    if "creator" in lowered:
+        return "creator"
+    if "admin" in lowered:
+        return "admin"
+    if "banned" in lowered:
+        # A ``ChannelParticipantBanned`` whose banned rights only restrict
+        # (``view_messages`` still allowed) is a restricted member; one that
+        # also bars viewing is a full ban.
+        rights = getattr(participant, "banned_rights", None)
+        if rights is not None and not getattr(rights, "view_messages", False):
+            return "restricted"
+        return "banned"
+    return "member"
+
+
+def participant_to_dict(
+    participant: object, user: object = None
+) -> dict[str, object] | None:
+    """Normalize a Telethon participant (and its user) into a safe dict.
+
+    ``participant`` is a ``ChannelParticipant*`` / ``ChatParticipant*`` object
+    carrying the role; ``user`` is the matching ``User`` entity. When ``user``
+    is omitted the helper tolerates being handed a bare ``User`` as
+    ``participant`` (Telethon's high-level ``get_participants`` yields ``User``
+    objects with a ``.participant`` attribute), reading the role off
+    ``participant.participant`` and the identity off the user itself.
+
+    Returns ``None`` when no user identity can be resolved so callers can drop
+    an unusable entry.
+    """
+    if participant is None:
+        return None
+    # ``get_participants`` yields ``User`` objects that carry the underlying
+    # ``ChannelParticipant`` on ``.participant``; a raw ``GetParticipants``
+    # response pairs a separate participant object with a user. Support both.
+    role_source = getattr(participant, "participant", None) or participant
+    user_source = user if user is not None else participant
+    serialized_user = user_to_dict(user_source)
+    if serialized_user is None:
+        return None
+    return {
+        "user": serialized_user,
+        "role": participant_role(role_source),
+        "sanitized": True,
+    }
+
+
+def topic_to_dict(topic: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``ForumTopic`` into a safe dict.
+
+    The topic title is attacker-controlled, so it is sanitized as a short
+    identity field. Structural flags (``closed``, ``hidden``) are passed
+    through. Returns ``None`` for a ``None`` input.
+    """
+    if topic is None:
+        return None
+    return {
+        "id": _safe_int(getattr(topic, "id", None)),
+        "title": sanitize_text(getattr(topic, "title", None)),
+        "closed": bool(getattr(topic, "closed", False)),
+        "hidden": bool(getattr(topic, "hidden", False)),
+        "icon_color": _safe_int(getattr(topic, "icon_color", None)),
+        "top_message": _safe_int(getattr(topic, "top_message", None)),
+        "sanitized": True,
+    }
+
+
+def invite_link_to_dict(invite: object) -> dict[str, object] | None:
+    """Normalize a Telethon ``ExportedChatInvite`` into a safe dict.
+
+    Telethon's ``ExportChatInvite`` resolves to a ``ChatInviteExported`` object
+    carrying the link on ``.link``; the listing request resolves to a
+    ``messages.ExportedChatInvites`` carrying ``.invites``. The optional admin
+    label (``title``) is attacker-controlled and sanitized. Returns ``None``
+    for a ``None`` input, or when the object carries no link string.
+    """
+    if invite is None:
+        return None
+    link = getattr(invite, "link", None)
+    if not isinstance(link, str) or not link:
+        return None
+    return {
+        "link": link,
+        "revoked": bool(getattr(invite, "revoked", False)),
+        "permanent": bool(getattr(invite, "permanent", False)),
+        "usage_limit": _safe_int(getattr(invite, "usage_limit", None)),
+        "usage": _safe_int(getattr(invite, "usage", None)),
+        "expire_date": _isoformat(getattr(invite, "expire_date", None)),
+        "title": sanitize_text(getattr(invite, "title", None)),
+        "sanitized": True,
+    }
+
+
 def me_to_safe_dict(me: object) -> dict[str, object]:
     """Normalize a Telethon ``User`` (the own account) into a safe dict.
 

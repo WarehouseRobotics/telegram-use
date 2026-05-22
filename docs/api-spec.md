@@ -225,6 +225,51 @@ Telethon/transport fault through `map_telegram_error`.
   with a user. v1 returns only the first page (up to `limit`) and exposes
   `meta.count` rather than a `has_more` cursor.
 
+### Implemented: group and channel administration
+
+The administration slice of this surface is implemented in `api/app/groups.py`
+(router prefix `/chats`, tag `groups`) and the matching `TelegramClientManager`
+methods. All routes require an authenticated session via `require_authorized`
+and map every Telethon/transport fault through `map_telegram_error`; an
+account that lacks admin rights surfaces as `telegram_permission_denied`
+(`403`), an unresolvable chat/user as `telegram_entity_not_found` (`404`).
+
+Telethon API note: only `get_participants` is a real high-level convenience
+method and is used directly for `GET …/members`. Every other operation goes
+through a raw `functions.channels.*` / `functions.messages.*` request built by
+an injectable factory (`_build_admin_request`), so admin writes stay
+offline-testable and no non-existent client method is invented.
+
+- `POST /chats` creates a basic group, supergroup, or broadcast channel and
+  returns `201` with the new chat's metadata. A basic group requires at least
+  one seed member.
+- `POST /chats/{chat_ref}/join` joins by public username/link or by a private
+  `+hash` invite link (the latter via `ImportChatInvite`).
+- `POST /chats/{chat_ref}/leave` leaves a chat (basic groups via
+  `DeleteChatUser`, supergroups/channels via `LeaveChannel`).
+- `GET /chats/{chat_ref}/members` lists members as objects carrying the user
+  and a `role` (creator/admin/member/restricted/banned), paginated.
+- `POST /chats/{chat_ref}/invite` invites users; the response carries the
+  resolved invited user ids.
+- `POST /chats/{chat_ref}/admins` promotes a user / updates admin rights;
+  `DELETE /chats/{chat_ref}/admins/{user_ref}` demotes an admin.
+- `POST /chats/{chat_ref}/bans` bans (full removal) or restricts (partial)
+  a user; `DELETE /chats/{chat_ref}/bans/{user_ref}` lifts every restriction.
+  Bans are a supergroup/channel feature and are rejected for basic groups.
+- `PATCH /chats/{chat_ref}/permissions` sets default member permissions;
+  `PATCH /chats/{chat_ref}/slow-mode` sets the slow-mode delay (supergroups
+  only).
+- `GET /chats/{chat_ref}/topics` lists forum topics; `POST` creates one.
+  Topics exist only in forum-enabled supergroups.
+- `GET /chats/{chat_ref}/invite-links` lists the account's invite links;
+  `POST` creates one, optionally bounded by an expiry and a usage limit.
+
+Every administrative endpoint performs a write or destructive action, so each
+response names the `action` it performed and returns the resolved stable ids
+(chat id, affected user id) so a CLI/skill can drive a human confirmation
+flow. Agent-supplied text (titles, ranks, topic names, link labels) is
+sanitized before it crosses into a real Telegram action.
+
 ## Messages
 
 Recommended endpoints:

@@ -23,6 +23,7 @@ from app.chats import users_router
 from app.config import settings
 from app.contacts import router as contacts_router
 from app.errors import ApiError, ErrorCode
+from app.groups import router as groups_router
 from app.media import chat_media_router
 from app.media import router as media_router
 from app.models import ErrorEnvelope, HealthData, SuccessEnvelope
@@ -167,6 +168,16 @@ def create_app() -> FastAPI:
                     "direct-contact interactions."
                 ),
             },
+            {
+                "name": "groups",
+                "description": (
+                    "Group and channel administration: create groups and "
+                    "channels, join and leave chats, list and invite members, "
+                    "manage admin rights, ban/restrict/unban users, set "
+                    "default permissions and slow mode, and manage forum "
+                    "topics and invite links."
+                ),
+            },
         ],
     )
 
@@ -271,6 +282,10 @@ def create_app() -> FastAPI:
     # --- contacts and direct-chat routes -----------------------------------
 
     app.include_router(contacts_router, responses=COMMON_ERROR_RESPONSES)
+
+    # --- group and channel administration routes ---------------------------
+
+    app.include_router(groups_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 
