@@ -18,6 +18,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.accounts import router as accounts_router
+from app.chats import router as chats_router
+from app.chats import users_router
 from app.config import settings
 from app.errors import ApiError, ErrorCode
 from app.models import ErrorEnvelope, HealthData, SuccessEnvelope
@@ -96,6 +98,14 @@ def create_app() -> FastAPI:
                 "description": (
                     "Account lifecycle: connect/disconnect the Telethon "
                     "client and read authentication status."
+                ),
+            },
+            {
+                "name": "chats",
+                "description": (
+                    "Chat discovery and message reads: list and inspect "
+                    "chats, read and search messages, message context and "
+                    "links, read receipts, and common chats."
                 ),
             },
         ],
@@ -185,6 +195,11 @@ def create_app() -> FastAPI:
     # to `include_router` applies them per inclusion without mutating the
     # module-level router, which `create_app()` is called repeatedly.
     app.include_router(accounts_router, responses=COMMON_ERROR_RESPONSES)
+
+    # --- chat discovery and message-read routes ----------------------------
+
+    app.include_router(chats_router, responses=COMMON_ERROR_RESPONSES)
+    app.include_router(users_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 

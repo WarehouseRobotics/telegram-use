@@ -27,8 +27,10 @@ build the project from the current skeleton without guessing behavior.
 - `api/app/normalize.py`: shared sanitization, entity-reference parsing and
   resolution, Telethon error mapping, and entity serializers.
 - `api/app/accounts.py`: account lifecycle and identity router (`/accounts`).
+- `api/app/chats.py`: chat discovery and message-read routers (`/chats`,
+  `/users/{user_ref}/common-chats`).
 - `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
-  the client manager, and the account endpoints.
+  the client manager, the account endpoints, and the chat/message endpoints.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
   `tests`).

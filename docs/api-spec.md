@@ -206,6 +206,25 @@ token. `resolve_entity` resolves the parsed token against the Telethon client
 and maps a resolution failure to `telegram_entity_not_found` (`404`). Route
 handlers should use these helpers rather than re-implementing ref handling.
 
+### Implemented: chat discovery and common chats (read-only)
+
+The read-first slice of this surface is implemented in `api/app/chats.py`
+(router prefix `/chats`, plus a `/users` router for common chats) and the
+matching `TelegramClientManager` methods in `api/app/telegram.py`. All routes
+require an authenticated session via `require_authorized` and map every
+Telethon/transport fault through `map_telegram_error`.
+
+- `GET /chats` lists the account's dialogs as `ChatSummary` objects. Paginated
+  via `limit` (1-100, default 50) and `offset`; `meta.has_more` is computed by
+  fetching one extra dialog. A private dialog's peer is serialized as a user
+  object, so identity fields may appear in place of `type`/`title`.
+- `GET /chats/{chat_ref}` resolves a reference and returns the chat's
+  normalized metadata. An unknown reference yields `telegram_entity_not_found`
+  (`404`).
+- `GET /users/{user_ref}/common-chats` lists chats the account has in common
+  with a user. v1 returns only the first page (up to `limit`) and exposes
+  `meta.count` rather than a `has_more` cursor.
+
 ## Messages
 
 Recommended endpoints:
@@ -227,6 +246,41 @@ Recommended endpoints:
 Send/reply requests should support text, parse mode, reply markup only if
 explicitly implemented, optional silent/background flags, and optional media
 references produced by upload endpoints.
+
+### Implemented: message reads (read-only)
+
+The read-first message endpoints are implemented in `api/app/chats.py` and the
+matching `TelegramClientManager` methods. All require an authenticated session.
+
+- `GET /chats/{chat_ref}/messages` lists recent messages, newest first, as
+  `MessageSummary` objects. Paginated via `limit` (1-100, default 50) and
+  `offset`; `offset` skips that many of the most recent messages
+  (`add_offset`), and `meta.has_more` is computed by fetching one extra
+  message.
+- `GET /chats/{chat_ref}/messages/search` searches a chat's messages for a
+  required `q` text query, newest match first, with the same pagination.
+- `GET /chats/{chat_ref}/messages/{message_id}` inspects one message. A missing
+  message (`get_messages` returns `None`) **or a deleted message** (Telethon
+  returns a `MessageEmpty` object, not `None`) yields
+  `telegram_entity_not_found` (`404`) rather than a bogus null-text success.
+- `GET /chats/{chat_ref}/messages/{message_id}/context` returns the target
+  message plus a best-effort window of up to `radius` (1-50, default 5)
+  messages on each side, oldest first, under `data.target` and
+  `data.messages`. Near a chat boundary the window is asymmetric but never
+  wider than requested; `MessageEmpty` entries are dropped from the window.
+- `GET /chats/{chat_ref}/messages/{message_id}/link` returns a `MessageLink`:
+  a `t.me/<username>/<id>` link when the chat has a public username, or `link:
+  null` for a private chat while still returning the resolved `chat_id` and
+  `message_id`.
+- `POST /chats/{chat_ref}/read` marks a chat's messages read up to an optional
+  `max_id` (all messages when omitted) and returns a `ReadReceipt`. This is a
+  read-receipt operation only: it updates the account's own unread marker and
+  never modifies message content or membership.
+
+Response models `ChatSummary`, `MessageSummary`, `MessageLink`, and
+`ReadReceipt` live in `api/app/models.py`. The summary models use
+`extra="allow"` and act as OpenAPI documentation aids; the `normalize.py`
+serializers remain the single source of truth for the actual payload shape.
 
 ## Contacts
 

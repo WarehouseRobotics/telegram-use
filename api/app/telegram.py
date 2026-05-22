@@ -40,6 +40,11 @@ from app.errors import (
     config_invalid_error,
     credentials_missing_error,
 )
+from app.normalize import (
+    chat_to_dict,
+    message_to_dict,
+    resolve_entity,
+)
 from app.normalize import map_telegram_error as _safe_telegram_error
 from app.normalize import me_to_safe_dict, sanitize_text
 
@@ -50,6 +55,7 @@ __all__ = [
     "TelegramClient",
     "TelegramClientManager",
     "ClientFactory",
+    "CommonChatsRequestFactory",
     "manager",
     "sanitize_text",
     "me_to_safe_dict",
@@ -80,10 +86,31 @@ class TelegramClient(Protocol):
 
     async def get_me(self) -> object: ...
 
+    async def get_entity(self, ref: object) -> object: ...
+
+    async def __call__(self, request: object) -> object: ...
+
 
 # A factory builds a fresh client for an account from validated settings. The
 # real factory imports Telethon lazily; tests pass a stub factory instead.
 ClientFactory = Callable[[Settings], TelegramClient]
+
+# A factory builds the Telethon ``messages.GetCommonChats`` request for a
+# resolved user entity. The real factory imports Telethon lazily; the offline
+# test suite injects a sentinel so it never needs Telethon's request classes.
+CommonChatsRequestFactory = Callable[[object, int], object]
+
+
+def _build_common_chats_request(user: object, limit: int) -> object:
+    """Construct a real Telethon ``GetCommonChatsRequest``.
+
+    Telethon is imported here, not at module import time, so the module stays
+    importable in environments where only the lifecycle logic is exercised.
+    ``max_id=0`` requests the first page of common chats.
+    """
+    from telethon.tl.functions.messages import GetCommonChatsRequest
+
+    return GetCommonChatsRequest(user_id=user, max_id=0, limit=limit)
 
 
 def _build_telethon_client(cfg: Settings) -> TelegramClient:
@@ -107,6 +134,17 @@ def _build_telethon_client(cfg: Settings) -> TelegramClient:
         session = cfg.session_path
 
     return _RealTelegramClient(session, cfg.app_id, cfg.api_hash)
+
+
+def _is_missing_message(message: object) -> bool:
+    """Return whether a fetched-by-id message represents a missing message.
+
+    Telethon's ``get_messages(ids=...)`` returns ``None`` for a message id that
+    never existed, but a ``MessageEmpty`` object for a message that was deleted.
+    Both mean "no message to show". ``MessageEmpty`` is matched structurally by
+    class name so this module need not import Telethon's type just to check it.
+    """
+    return message is None or type(message).__name__ == "MessageEmpty"
 
 
 class _AccountClient:
@@ -135,11 +173,17 @@ class TelegramClientManager:
         settings: Settings | None = None,
         *,
         client_factory: ClientFactory = _build_telethon_client,
+        common_chats_request: CommonChatsRequestFactory = (
+            _build_common_chats_request
+        ),
     ) -> None:
         # ``client_factory`` is injectable so the offline test suite can
         # substitute a mock without importing or contacting Telethon.
+        # ``common_chats_request`` is likewise injectable so common-chats
+        # tests need not construct a real Telethon request object.
         self._settings = settings if settings is not None else default_settings
         self._client_factory = client_factory
+        self._common_chats_request = common_chats_request
         self._accounts: dict[str, _AccountClient] = {}
 
     # --- account routing ---------------------------------------------------
@@ -395,6 +439,315 @@ class TelegramClientManager:
                 details={"account": account},
             )
         return me_to_safe_dict(me)
+
+    # --- chat discovery and message reads ----------------------------------
+    #
+    # Every method below requires an authenticated session (the `require_
+    # authorized` gate) and maps any Telethon/transport fault to a safe
+    # `ApiError` via `_run_telegram`. They never echo a raw exception, a phone
+    # number, or session data. Pagination is page-based: callers pass `limit`
+    # and `offset` and the manager fetches one extra item to compute
+    # `has_more` without a second round-trip.
+
+    @staticmethod
+    async def _run_telegram(account: str, what: str, coro: Awaitable[object]):
+        """Await a Telethon coroutine, mapping any failure to a safe error.
+
+        ``ApiError`` raised inside (for example by ``resolve_entity``) passes
+        through unchanged; every other exception is logged server-side and
+        re-raised as a secret-free :class:`ApiError`.
+        """
+        try:
+            return await coro
+        except ApiError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - mapped to a safe error
+            logger.exception("Telegram %s failed for account %s", what, account)
+            raise _safe_telegram_error(exc) from None
+
+    async def list_chats(
+        self,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """List the account's dialogs as normalized chat dicts.
+
+        Returns the page of chats plus a ``has_more`` flag. One extra dialog
+        beyond ``limit`` is fetched to determine ``has_more`` without a second
+        request; the extra item is dropped before returning.
+        """
+        client = await self.require_authorized(account)
+
+        async def _fetch() -> list[object]:
+            # Fetch offset + limit + 1 so we can both skip the offset and know
+            # whether a further page exists. ``iter_dialogs`` is an async
+            # generator on the real client.
+            #
+            # Known v1 limitation: this re-fetches the offset prefix on every
+            # request (O(offset) work per page). Acceptable at v1 dialog
+            # counts; a cursor-based scheme would remove the re-fetch later.
+            want = offset + limit + 1
+            dialogs: list[object] = []
+            async for dialog in client.iter_dialogs(limit=want):
+                dialogs.append(dialog)
+            return dialogs
+
+        dialogs = await self._run_telegram(account, "list chats", _fetch())
+        window = dialogs[offset : offset + limit + 1]
+        has_more = len(window) > limit
+        page = window[:limit]
+        chats: list[dict[str, object]] = []
+        for dialog in page:
+            # A ``Dialog`` carries the peer on ``.entity``; tolerate a bare
+            # entity too so the offline doubles can stay minimal.
+            entity = getattr(dialog, "entity", dialog)
+            serialized = chat_to_dict(entity)
+            if serialized is not None:
+                chats.append(serialized)
+        return chats, has_more
+
+    async def get_chat(
+        self, chat_ref: str, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Resolve a ``chat_ref`` and return its normalized metadata."""
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+        chat = chat_to_dict(entity)
+        if chat is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested Telegram entity could not be found.",
+                status_code=404,
+            )
+        return chat
+
+    async def list_messages(
+        self,
+        chat_ref: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """List recent messages in a chat, newest first.
+
+        ``offset`` skips that many of the most recent messages
+        (``add_offset`` in Telethon terms). One extra message is fetched to
+        compute ``has_more``.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _fetch() -> list[object]:
+            return list(
+                await client.get_messages(
+                    entity, limit=limit + 1, add_offset=offset
+                )
+            )
+
+        messages = await self._run_telegram(account, "list messages", _fetch())
+        has_more = len(messages) > limit
+        page = messages[:limit]
+        return [m for m in (message_to_dict(x) for x in page) if m], has_more
+
+    async def search_messages(
+        self,
+        chat_ref: str,
+        query: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, object]], bool]:
+        """Search a chat's messages for ``query``, newest match first."""
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _fetch() -> list[object]:
+            return list(
+                await client.get_messages(
+                    entity,
+                    limit=limit + 1,
+                    add_offset=offset,
+                    search=query,
+                )
+            )
+
+        messages = await self._run_telegram(
+            account, "search messages", _fetch()
+        )
+        has_more = len(messages) > limit
+        page = messages[:limit]
+        return [m for m in (message_to_dict(x) for x in page) if m], has_more
+
+    async def get_message(
+        self, chat_ref: str, message_id: int, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Fetch a single message by id from a chat."""
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _fetch() -> object:
+            return await client.get_messages(entity, ids=message_id)
+
+        message = await self._run_telegram(account, "get message", _fetch())
+        # ``get_messages(ids=...)`` returns ``None`` (or a list with ``None``)
+        # for a missing message, and a ``MessageEmpty`` object for a deleted
+        # one. ``_is_missing_message`` collapses both to the not-found case so a
+        # deleted message never serializes into a bogus "success" payload.
+        if isinstance(message, list):
+            message = message[0] if message else None
+        if _is_missing_message(message):
+            message = None
+        result = message_to_dict(message)
+        if result is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested Telegram message could not be found.",
+                status_code=404,
+            )
+        return result
+
+    async def get_message_context(
+        self,
+        chat_ref: str,
+        message_id: int,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        radius: int = 5,
+    ) -> dict[str, object]:
+        """Fetch a target message and the messages immediately around it.
+
+        Returns a dict with ``target`` and a ``messages`` list (oldest first):
+        a best-effort window of up to ``radius`` messages on each side of the
+        target. Near the start or end of a chat the window is asymmetric
+        (fewer messages on the side closer to the boundary) but never wider
+        than requested.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _fetch() -> list[object]:
+            # Center the window on the target id. ``offset_id`` is exclusive,
+            # so request from ``message_id + radius + 1`` with a window wide
+            # enough to include the target and ``radius`` on each side.
+            return list(
+                await client.get_messages(
+                    entity,
+                    limit=2 * radius + 1,
+                    offset_id=message_id + radius + 1,
+                )
+            )
+
+        messages = await self._run_telegram(
+            account, "get message context", _fetch()
+        )
+        # Drop any deleted/empty messages (``MessageEmpty``) the window may
+        # surface before serializing, so the slice never carries bogus entries.
+        messages = [m for m in messages if not _is_missing_message(m)]
+        serialized = [m for m in (message_to_dict(x) for x in messages) if m]
+        # Telethon returns newest-first; present context oldest-first so it
+        # reads naturally as a conversation slice.
+        serialized.sort(key=lambda m: m.get("id") or 0)
+        target = next(
+            (m for m in serialized if m.get("id") == message_id), None
+        )
+        if target is None:
+            raise ApiError(
+                ErrorCode.telegram_entity_not_found,
+                "The requested Telegram message could not be found.",
+                status_code=404,
+            )
+        return {"target": target, "messages": serialized}
+
+    async def message_link(
+        self, chat_ref: str, message_id: int, account: str = DEFAULT_ACCOUNT
+    ) -> dict[str, object]:
+        """Return a shareable t.me link to a message when one is available.
+
+        A public-username chat yields ``t.me/<username>/<id>``. A private chat
+        has no stable public link, so ``link`` is ``null`` while the resolved
+        ``chat_id`` and ``message_id`` are still returned.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+        chat = chat_to_dict(entity)
+        chat_id = chat.get("id") if chat is not None else None
+        username = chat.get("username") if chat is not None else None
+        link: str | None = None
+        if isinstance(username, str) and username:
+            link = f"https://t.me/{username}/{message_id}"
+        return {
+            "chat_id": chat_id,
+            "message_id": message_id,
+            "link": link,
+        }
+
+    async def mark_read(
+        self,
+        chat_ref: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        max_id: int | None = None,
+    ) -> dict[str, object]:
+        """Mark a chat's messages as read up to ``max_id`` (or all when None).
+
+        This is a read-receipt operation: it does not modify message content
+        or membership, only the account's own unread marker.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, chat_ref)
+
+        async def _ack() -> object:
+            if max_id is not None:
+                return await client.send_read_acknowledge(
+                    entity, max_id=max_id
+                )
+            return await client.send_read_acknowledge(entity)
+
+        result = await self._run_telegram(account, "mark read", _ack())
+        chat = chat_to_dict(entity)
+        return {
+            "chat_id": chat.get("id") if chat is not None else None,
+            "marked_read": bool(result),
+            "max_id": max_id,
+        }
+
+    async def common_chats(
+        self,
+        user_ref: str,
+        account: str = DEFAULT_ACCOUNT,
+        *,
+        limit: int = 50,
+    ) -> list[dict[str, object]]:
+        """List chats the account has in common with another user.
+
+        Resolves ``user_ref`` to a user entity, then issues Telethon's
+        ``messages.GetCommonChats`` request through the callable client. The
+        request object is built by the injectable
+        :func:`_common_chats_request` factory so the offline test suite can
+        substitute a sentinel without importing Telethon. A resolution or
+        permission fault maps to a safe error.
+
+        v1 scope: the underlying request uses ``max_id=0``, so only the first
+        page of common chats (up to ``limit``) is returned and there is no
+        ``has_more`` cursor. Sufficient for typical contact overlap.
+        """
+        client = await self.require_authorized(account)
+        entity = await resolve_entity(client, user_ref)
+
+        async def _fetch() -> list[object]:
+            request = self._common_chats_request(entity, limit)
+            result = await client(request)
+            # The real response is a ``messages.Chats`` carrying ``.chats``;
+            # tolerate a bare list so the test double can stay minimal.
+            chats = getattr(result, "chats", result)
+            return list(chats or [])
+
+        chats = await self._run_telegram(account, "common chats", _fetch())
+        return [c for c in (chat_to_dict(x) for x in chats) if c]
 
 
 # A process-wide manager built from the import-time settings. Endpoints depend
