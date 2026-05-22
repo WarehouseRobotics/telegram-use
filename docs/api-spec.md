@@ -114,6 +114,63 @@ When configuration is invalid (for example a non-numeric `TELEGRAM_APP_ID`),
 `/health` still responds `200` with `config_valid: false` and a list of
 secret-free `config_errors`; the offending values are never echoed back.
 
+## Account Endpoints
+
+The account routes are implemented in `api/app/accounts.py` and delegate all
+Telegram connectivity to `TelegramClientManager` (`api/app/telegram.py`). v1
+exposes a single `default` account, but every route is keyed by an `account`
+path label so multi-account support can be added without breaking callers.
+
+`GET /accounts` returns a secret-free `AccountSummary` per configured account.
+It is strictly **side-effect-free**: listing accounts never builds or connects
+a client. `connected` reflects a live client only when one already exists;
+`authorized` is reported only when the client is already connected, otherwise
+`false`. The listing never fails for not-configured or not-authenticated
+states — those are reported as flags.
+
+```json
+{
+  "ok": true,
+  "account": "default",
+  "data": [
+    {
+      "account": "default",
+      "session_mode": "file",
+      "credentials_configured": true,
+      "connected": false,
+      "authorized": false
+    }
+  ],
+  "meta": { "count": 1 }
+}
+```
+
+`POST /accounts/{account}/connect` builds the Telethon client on first use and
+connects it, reusing an existing connection when already connected (idempotent,
+no interactive login). `POST /accounts/{account}/disconnect` disconnects the
+client and is also idempotent — disconnecting an account with no active client
+succeeds as a no-op. Both return a `ConnectionState` payload:
+
+```json
+{
+  "ok": true,
+  "account": "default",
+  "data": {
+    "account": "default",
+    "connected": true,
+    "authorized": false,
+    "session_mode": "file"
+  },
+  "meta": {}
+}
+```
+
+`GET /accounts/{account}/me` returns the signed-in account's own user as an
+`AccountUser` (id, sanitized username/display name, `is_bot`, `is_premium`,
+`sanitized: true`). The phone number is never read or returned. It requires an
+authenticated session and fails with `telegram_auth_required` (`401`) when the
+session is not logged in. An unknown account label yields `not_found` (`404`).
+
 ## Chats and Groups
 
 Recommended endpoints:

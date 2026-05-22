@@ -75,19 +75,57 @@ invalid.
 
 ## Telethon Client Lifecycle
 
-The API should create Telethon clients lazily and reuse them per configured
-account. v1 may start with a single default account, but request and response
-shapes should allow account labels so multi-account support can be added without
-breaking clients.
+`TelegramClientManager` (`api/app/telegram.py`) owns Telegram connectivity. A
+single process-wide `manager` instance is created at import time; endpoints
+reach it through the `get_manager` FastAPI dependency so tests can inject a
+manager built around a mocked client. v1 exposes a single `default` account,
+but every method is keyed by an account label so multi-account support can be
+added without breaking callers.
 
-Lifecycle expectations:
+Lifecycle behavior:
 
-- Create a client from `TELEGRAM_SESSION` when a string session is provided.
-- Otherwise create a file-backed session at `/data/<TELEGRAM_SESSION_NAME>`.
-- Connect on demand for Telegram operations.
-- Report authentication state separately from process health.
-- Handle reconnects and Telegram transient failures with clear errors.
-- Shut down clients cleanly when the API process exits.
+- The client is built lazily via an injectable `client_factory`. The real
+  factory imports Telethon only when first used, so the module stays importable
+  without Telethon's transport. It builds a `StringSession` client when
+  `TELEGRAM_SESSION` is set, otherwise a file-backed session at
+  `/data/<TELEGRAM_SESSION_NAME>`.
+- No connection is opened at startup. `connect()` builds and connects on
+  demand and is idempotent; an already-connected client is returned unchanged.
+  `disconnect()` and `reconnect()` are also idempotent.
+- A per-account `asyncio.Lock` serializes connect/disconnect so concurrent
+  requests cannot race the underlying client.
+- Authentication state is reported separately from process health.
+  `is_authorized()` connects on demand and never raises for unusable config —
+  it returns `false`. `require_authorized()` is the gate Telegram-touching
+  endpoints use; it raises `telegram_auth_required` when the session is not
+  logged in. `account_summary()` (used by `GET /accounts`) is strictly
+  side-effect-free and never builds or connects a client.
+- The FastAPI lifespan in `api/app/main.py` calls `manager.shutdown()` on
+  process exit, disconnecting every per-account client cleanly.
+- Endpoints requiring Telegram first call a config guard that raises the same
+  secret-free `config_invalid` / `credentials_missing` errors as `/health`.
+
+## Telethon Error Mapping
+
+`_safe_telegram_error` maps Telethon and transport exceptions onto stable,
+secret-free `ApiError` codes — the original exception is never surfaced because
+Telethon messages can embed phone numbers or session details:
+
+- `FloodWaitError` -> `telegram_flood_wait` (`429`), with the numeric cooldown
+  echoed as `details.retry_after_seconds`.
+- Auth-key / session-revoked / unauthorized errors -> `telegram_unauthorized`
+  (`401`).
+- `ChatAdminRequiredError` / `ChatWriteForbiddenError` ->
+  `telegram_permission_denied` (`403`).
+- `UsernameNotOccupiedError` / `UsernameInvalidError` / `PeerIdInvalidError` ->
+  `telegram_entity_not_found` (`404`).
+- `ConnectionError` / `OSError` / `asyncio.TimeoutError` -> `telegram_error`
+  (`502`).
+- Any other exception -> a generic `telegram_error` (`502`).
+
+User-controlled identity text is normalized through `sanitize_text` and
+`me_to_safe_dict`, which strip control characters, length-cap the value, drop
+the phone number, and mark the result with `sanitized: true`.
 
 ## Session Handling
 

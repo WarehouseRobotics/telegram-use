@@ -9,15 +9,19 @@ added by later implementation slices.
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.accounts import router as accounts_router
 from app.config import settings
 from app.errors import ApiError, ErrorCode
 from app.models import ErrorEnvelope, HealthData, SuccessEnvelope
+from app.telegram import manager as telegram_manager
 
 logger = logging.getLogger("telegram_client_api")
 
@@ -64,14 +68,36 @@ def _error_response(
     return JSONResponse(status_code=status_code, content=envelope.model_dump(mode="json"))
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Application lifespan: connect lazily, shut down Telethon clients cleanly.
+
+    No Telegram connection is opened at startup — clients are built on demand
+    by request handlers. On shutdown every per-account client is disconnected
+    so the process exits without leaking sockets.
+    """
+    try:
+        yield
+    finally:
+        await telegram_manager.shutdown()
+
+
 def create_app() -> FastAPI:
     """Construct and configure the FastAPI application."""
     app = FastAPI(
         title="Telegram Client API",
         version=API_VERSION,
         description=DESCRIPTION,
+        lifespan=_lifespan,
         openapi_tags=[
             {"name": "system", "description": "Liveness and service status."},
+            {
+                "name": "accounts",
+                "description": (
+                    "Account lifecycle: connect/disconnect the Telethon "
+                    "client and read authentication status."
+                ),
+            },
         ],
     )
 
@@ -151,6 +177,14 @@ def create_app() -> FastAPI:
             api_version=API_VERSION,
         )
         return SuccessEnvelope[HealthData](data=data)
+
+    # --- account lifecycle and identity routes -----------------------------
+
+    # Advertise the common error shapes (422/500/503) on every account route
+    # so the OpenAPI schema stays complete for an agent. Passing `responses`
+    # to `include_router` applies them per inclusion without mutating the
+    # module-level router, which `create_app()` is called repeatedly.
+    app.include_router(accounts_router, responses=COMMON_ERROR_RESPONSES)
 
     return app
 

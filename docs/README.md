@@ -18,11 +18,15 @@ build the project from the current skeleton without guessing behavior.
 ## Repository Map
 
 - `api/`: FastAPI application and Docker image for Telegram client access.
-- `api/app/main.py`: API entrypoint, app factory, and exception handlers.
+- `api/app/main.py`: API entrypoint, app factory, lifespan, exception handlers.
 - `api/app/config.py`: environment-derived settings and safe validation.
 - `api/app/models.py`: typed response envelope, pagination, and OpenAPI models.
 - `api/app/errors.py`: structured error model, stable error codes, `ApiError`.
-- `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI.
+- `api/app/telegram.py`: `TelegramClientManager` — Telethon client lifecycle,
+  session handling, auth state, and safe Telethon error mapping.
+- `api/app/accounts.py`: account lifecycle and identity router (`/accounts`).
+- `api/tests/`: offline pytest suite for config, envelope, `/health`, OpenAPI,
+  the client manager, and the account endpoints.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
   `tests`).
