@@ -257,10 +257,13 @@ session string must avoid echoing it back and must redact it in errors/logs.
 
 ## Skill Installation Flow
 
-`install-skill.sh` should link `skill/telegram-usage/` into the target agent
-skill directory. It should detect `.codex` and `.claude` directories when
-installing into a project, support user-level installation, preserve executable
-bits for scripts, and print the installed location.
+`install-skill.sh` installs `skill/telegram-usage/` into the target agent skill
+directory. It detects `.codex` and `.claude` directories (`.claude` is the
+default), supports project-local and user-level installation, preserves
+executable bits for scripts, and prints the installed location. It symlinks the
+skill by default so repo edits are picked up live; `--copy` produces a
+standalone copy.
 
-The installer should not copy `.env`, `data/`, Telegram session files, or any
-other local secrets.
+The installer does not copy `.env`, `data/`, `.telegram-pubkey`, Telegram
+session files, or any other local secrets; `--copy` mode additionally filters
+the copy as defense in depth.

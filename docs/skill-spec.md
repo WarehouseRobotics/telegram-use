@@ -60,18 +60,35 @@ scripts/telegram-cli.sh chats list --limit 20
 scripts/telegram-cli.sh messages search "@example" "invoice" --limit 10
 scripts/telegram-cli.sh messages context "@example" 12345 --before 5 --after 5
 scripts/telegram-cli.sh messages send "@example" --json '{"text":"Confirmed, thank you."}'
-scripts/telegram-cli.sh media download "@example" 12345 --output ./data/downloads
+scripts/telegram-cli.sh media download "@example" 12345 --output invoice.pdf
 ```
 
 ## Installation Expectations
 
-`install-skill.sh` should install the `telegram-usage` directory into the target
-agent's skill directory. It should support project-local installs and global
-installs, preserve executable script permissions, and print the final installed
-path.
+`install-skill.sh` installs the `telegram-usage` directory into the target
+agent's skill directory. It supports project-local installs and user-level
+("global") installs, preserves executable script permissions, and prints the
+final installed path.
 
-The installer must not copy `.env`, `data/`, `.telegram-pubkey`, session files,
-or other local secrets.
+The installer:
+
+- Takes an optional `TARGET` argument (defaults to the current directory; `~`
+  expands to `$HOME` for a user-level install).
+- Auto-detects a `.claude` or `.codex` agent directory under the target; if
+  both exist `.claude` wins, and if neither exists it defaults to `.claude` and
+  creates it. `--agent claude|codex` forces the flavor.
+- Symlinks the skill by default so repo edits are picked up live; `--copy`
+  produces a standalone copy and `--link` is the explicit default.
+- Refuses to overwrite an existing install unless `--force` is given.
+- Supports `--dry-run` to print the plan without changing anything, and
+  `-h/--help`.
+- Exits `0` on success, `1` on a runtime error (missing source, copy/link
+  failure), `2` on a usage error.
+
+The installer must not copy `.env`, `.env.*`, `data/`, `.telegram-pubkey`,
+Telegram session files, or other local secrets. The skill source directory
+contains none of these; in `--copy` mode the copy is additionally filtered
+(via `rsync` excludes, with a `find`-based fallback) as defense in depth.
 
 ## Failure Handling
 
