@@ -43,7 +43,7 @@ Relevant `.env` keys:
 * `TELEGRAM_SESSION` — optional StringSession; if empty, a file-based session is
   used under `./data`.
 * `TELEGRAM_SESSION_NAME` — file session name (`./data/<name>.session`).
-* `API_PORT` — host port the API is exposed on (default `8100`).
+* `API_PORT` — host port the API is exposed on (default `8108`).
 
 ### Build
 
@@ -68,13 +68,13 @@ docker compose down         # stop and remove
 ```
 
 Once running, the API is available on the host at `http://localhost:${API_PORT}`
-(default `http://localhost:8100`):
+(default `http://localhost:8108`):
 
 * `GET /health` — liveness/config check.
 * `GET /docs` — auto-generated OpenAPI docs.
 
 ```sh
-curl -s http://localhost:8100/health
+curl -s http://localhost:8108/health
 ```
 
 

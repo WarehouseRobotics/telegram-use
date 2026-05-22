@@ -1,0 +1,70 @@
+# Telegram MCP Documentation
+
+This directory is the implementation specification for the Telegram Client API,
+host CLI wrapper, and agent skill. It is written for coding agents that need to
+build the project from the current skeleton without guessing behavior.
+
+## Start Here
+
+1. Read [product-spec.md](product-spec.md) for goals, safety boundaries, and the
+   full v1 capability set.
+2. Read [architecture.md](architecture.md) for the container, Telethon client,
+   session, CLI, and skill shape.
+3. Implement API behavior from [api-spec.md](api-spec.md).
+4. Implement the host wrapper from [cli-spec.md](cli-spec.md).
+5. Implement agent-facing skill behavior from [skill-spec.md](skill-spec.md).
+6. Verify with [testing-and-acceptance.md](testing-and-acceptance.md).
+
+## Repository Map
+
+- `api/`: FastAPI application and Docker image for Telegram client access.
+- `api/app/main.py`: current API entrypoint.
+- `api/app/config.py`: environment-derived settings.
+- `docker-compose.yml`: local Docker Compose service definition.
+- `skill/telegram-usage/`: installable agent skill and CLI wrapper.
+- `skill/telegram-usage/scripts/telegram-cli.sh`: host-side CLI wrapper.
+- `install-skill.sh`: host installer for copying the skill into a project or
+  user-level agent directory.
+- `data/`: bind-mounted session storage, ignored except for `.gitkeep`.
+
+## Project Defaults
+
+- Host API port: `8108`.
+- Container API port: `8000`.
+- Base URL: `http://localhost:8108`.
+- API service name: `api`.
+- Docker image name: `telegram-client-api:latest`.
+- Compose project: `telegram-mcp`.
+- Taskboard project: `telegram-mcp`.
+- Taskboard board: `main`.
+
+Do not paste expanded `.env` values into issues, task comments, docs, test
+logs, or examples. Use placeholders such as `<telegram_app_id>` and
+`<telegram_api_hash>`.
+
+## Implementation Order
+
+Build v1 in small, testable slices:
+
+1. Environment/config validation, `/health`, and OpenAPI metadata.
+2. Telethon client lifecycle, session creation, login/status helpers.
+3. Chat listing, chat metadata, and message send/search/context.
+4. Media upload/download/send behavior.
+5. Contacts and direct chat helpers.
+6. Group/channel administration, joins/leaves, invites, bans, permissions,
+   topics, slow mode, read receipts, and message links.
+7. Profile, privacy-facing read helpers, folders, and drafts.
+8. CLI command coverage for every stable API capability.
+9. Skill documentation and examples that teach an agent when and how to use the
+   CLI safely.
+
+## Agent Working Rules
+
+- Build, test, and run the API only through Docker or Docker Compose.
+- Do not run host-side `uv` for this project. Regenerate `api/uv.lock` through
+  the Docker command documented in the root README and
+  [testing-and-acceptance.md](testing-and-acceptance.md).
+- Keep real Telegram sessions, media downloads, and local `.env` values out of
+  git.
+- Sanitize Telegram user-controlled content before returning it to an agent.
+- Prefer structured JSON responses over prose for tool output.

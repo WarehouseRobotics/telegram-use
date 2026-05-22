@@ -1,0 +1,192 @@
+# API Specification
+
+## General Contract
+
+The API is a FastAPI application served from the Docker container on port `8000`
+and exposed on the host at `http://localhost:8108`.
+
+All stable endpoints should:
+
+- Return JSON.
+- Use predictable resource-oriented paths.
+- Include an optional `account` query parameter where account routing is useful.
+- Normalize Telethon objects into JSON-safe dictionaries.
+- Sanitize Telegram user-controlled text fields before returning them.
+- Return structured errors instead of raw tracebacks.
+
+## Response Envelope
+
+Use a simple, consistent envelope:
+
+```json
+{
+  "ok": true,
+  "account": "default",
+  "data": {},
+  "meta": {}
+}
+```
+
+For list endpoints, include pagination metadata:
+
+```json
+{
+  "ok": true,
+  "account": "default",
+  "data": [],
+  "meta": {
+    "limit": 50,
+    "offset": 0,
+    "has_more": false
+  }
+}
+```
+
+For errors:
+
+```json
+{
+  "ok": false,
+  "error": {
+    "code": "telegram_auth_required",
+    "message": "Telegram account is not authenticated.",
+    "details": {}
+  }
+}
+```
+
+Error messages must be safe to show to an agent. Do not include secrets,
+authorization codes, session strings, raw request headers, or unredacted
+Telegram exceptions when they contain sensitive values.
+
+## Core Endpoints
+
+- `GET /health`: process liveness and safe config summary.
+- `GET /accounts`: configured accounts and authentication status.
+- `GET /accounts/{account}/me`: authenticated user's own account info.
+- `POST /accounts/{account}/connect`: connect or reconnect the Telethon client.
+- `POST /accounts/{account}/disconnect`: disconnect the Telethon client.
+
+`/health` should remain safe before credentials are configured:
+
+```json
+{
+  "status": "ok",
+  "credentials_configured": true,
+  "session_mode": "file"
+}
+```
+
+## Chats and Groups
+
+Recommended endpoints:
+
+- `GET /chats`: list dialogs/chats.
+- `GET /chats/{chat_ref}`: chat metadata and permissions visible to the user.
+- `POST /chats`: create group/channel when supported by Telethon.
+- `POST /chats/{chat_ref}/join`: join by username or invite link.
+- `POST /chats/{chat_ref}/leave`: leave a chat.
+- `GET /chats/{chat_ref}/members`: list members when permitted.
+- `POST /chats/{chat_ref}/invite`: invite users.
+- `POST /chats/{chat_ref}/admins`: add or update admin rights.
+- `DELETE /chats/{chat_ref}/admins/{user_ref}`: remove admin rights.
+- `POST /chats/{chat_ref}/bans`: ban or restrict a user.
+- `DELETE /chats/{chat_ref}/bans/{user_ref}`: unban or unrestrict a user.
+- `PATCH /chats/{chat_ref}/permissions`: default permissions.
+- `PATCH /chats/{chat_ref}/slow-mode`: slow mode setting.
+- `GET /chats/{chat_ref}/topics`: list forum topics where available.
+- `POST /chats/{chat_ref}/topics`: create topic where available.
+- `GET /chats/{chat_ref}/invite-links`: list invite links when permitted.
+- `POST /chats/{chat_ref}/invite-links`: create invite link.
+- `GET /users/{user_ref}/common-chats`: common chats with a user.
+
+Use `chat_ref` and `user_ref` to mean an ID, username, invite link, phone
+number, or other Telethon-resolvable reference. Responses must include resolved
+stable IDs where available.
+
+## Messages
+
+Recommended endpoints:
+
+- `GET /chats/{chat_ref}/messages`: list recent messages.
+- `GET /chats/{chat_ref}/messages/search`: search messages.
+- `GET /chats/{chat_ref}/messages/{message_id}`: inspect one message.
+- `GET /chats/{chat_ref}/messages/{message_id}/context`: messages around a
+  target message.
+- `POST /chats/{chat_ref}/messages`: send a message.
+- `POST /chats/{chat_ref}/messages/{message_id}/reply`: reply to a message.
+- `DELETE /chats/{chat_ref}/messages/{message_id}`: delete a message.
+- `POST /chats/{chat_ref}/messages/{message_id}/reactions`: set reaction.
+- `DELETE /chats/{chat_ref}/messages/{message_id}/reactions`: clear reaction.
+- `POST /chats/{chat_ref}/read`: mark messages read.
+- `GET /chats/{chat_ref}/messages/{message_id}/link`: get message link when
+  available.
+
+Send/reply requests should support text, parse mode, reply markup only if
+explicitly implemented, optional silent/background flags, and optional media
+references produced by upload endpoints.
+
+## Contacts
+
+Recommended endpoints:
+
+- `GET /contacts`: list contacts.
+- `GET /contacts/search`: search known contacts/users.
+- `POST /contacts`: add contact.
+- `DELETE /contacts/{user_ref}`: delete contact.
+- `POST /contacts/{user_ref}/block`: block user.
+- `POST /contacts/{user_ref}/unblock`: unblock user.
+- `GET /contacts/{user_ref}/chat`: direct chat metadata.
+- `GET /contacts/recent-interactions`: recent direct-contact interactions.
+
+## Media
+
+Recommended endpoints:
+
+- `POST /media/uploads`: upload a local file path for later sending.
+- `POST /chats/{chat_ref}/media`: send media to a chat.
+- `GET /chats/{chat_ref}/messages/{message_id}/media`: inspect media metadata.
+- `POST /chats/{chat_ref}/messages/{message_id}/media/download`: download media
+  to a project-controlled path.
+
+Media responses should include type, MIME type, size where known, safe filename,
+download path when applicable, and source message metadata. Do not automatically
+open downloaded files.
+
+## Profile, Folders, and Drafts
+
+Recommended endpoints:
+
+- `GET /me`: authenticated account profile.
+- `GET /folders`: list Telegram dialog folders.
+- `POST /folders`: create folder.
+- `PATCH /folders/{folder_id}`: update folder.
+- `POST /folders/reorder`: reorder folders.
+- `DELETE /folders/{folder_id}`: delete folder.
+- `GET /drafts`: list drafts.
+- `PUT /chats/{chat_ref}/draft`: save draft.
+- `DELETE /chats/{chat_ref}/draft`: clear draft.
+
+## Sanitization
+
+Every text field controlled by Telegram users should be returned in a sanitized
+form suitable for an LLM tool result. Sanitization should preserve useful
+content while neutralizing obvious prompt-injection framing.
+
+At minimum, sanitize:
+
+- Message text and captions.
+- Chat titles and user display names.
+- Usernames and bios/about text.
+- Filenames and document attributes.
+- Forwarded headers and quoted text.
+- Poll/question text and option labels.
+
+Prefer adding metadata such as `"sanitized": true` or using field names that make
+the trust boundary clear.
+
+## OpenAPI
+
+FastAPI should expose `/docs` and `/openapi.json`. Endpoint summaries,
+descriptions, request models, response models, and error responses should be
+complete enough for an agent to discover behavior automatically.
