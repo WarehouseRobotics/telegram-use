@@ -1,2 +1,13 @@
 .env
 .telegram-pubkey
+
+# Python / uv
+__pycache__/
+*.pyc
+.venv/
+
+# Telegram session data
+data/*
+!data/.gitkeep
+*.session
+*.session-journal

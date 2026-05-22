@@ -1,5 +1,10 @@
 # Telegram Client API+CLI+AI-Skill
 
+This project bundle contains a wrapper API server for Telethone (a Telegram Client) that runs in Docker an coding agent skill + skill script that serves as a CLI wrapper for the API.
+
+It is supposed to be used together with an agent like Claude or Codex to help the user manage their Telegram account (alert on important messages, summarize groups, transcription of audio messages, help with drafting and sending messages, etc.)
+
+
 ## What It Can Do
 
 The API server and wrapper provide tools to do the following:
@@ -18,3 +23,12 @@ All tool results that include Telegram user-controlled content are sanitized and
 * Python 3.11+
 * Telegram API credentials from my.telegram.org/apps
 * A Telegram session string or file-based session
+
+
+## Installation
+
+1. Clone the repo, cd to the working copy
+2. run `docker compose up`
+3. detach it or in another CLI, cd to the working copy
+4. run `./install-skill.sh path-to-a-project` to install the skill locally for a project, or `./install-skill.sh ~` to install globally
+5. Start using the skill inside of your agent by asking Telegram-specific questions. 

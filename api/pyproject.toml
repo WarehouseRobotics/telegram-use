@@ -1,0 +1,13 @@
+[project]
+name = "telegram-client-api"
+version = "0.1.0"
+description = "HTTP API server wrapping Telethon for Telegram client access"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "telethon>=1.36",
+]
+
+[tool.uv]
+package = false
