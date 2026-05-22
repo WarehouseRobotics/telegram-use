@@ -13,7 +13,9 @@ build the project from the current skeleton without guessing behavior.
 3. Implement API behavior from [api-spec.md](api-spec.md).
 4. Implement the host wrapper from [cli-spec.md](cli-spec.md).
 5. Implement agent-facing skill behavior from [skill-spec.md](skill-spec.md).
-6. Verify with [testing-and-acceptance.md](testing-and-acceptance.md).
+6. Verify with [testing-and-acceptance.md](testing-and-acceptance.md), the
+   end-to-end script `scripts/verify-e2e.sh`, and the live
+   [smoke-test.md](smoke-test.md) checklist.
 
 ## Repository Map
 
@@ -49,12 +51,18 @@ build the project from the current skeleton without guessing behavior.
 - `api/Dockerfile`: multi-stage build (`base`, `test`, `runtime`).
 - `docker-compose.yml`: local Docker Compose service definitions (`api`,
   `tests`).
+- `scripts/verify-e2e.sh`: offline, account-free end-to-end verification —
+  runs the API and CLI test suites, builds and starts the Docker stack, checks
+  `/health`, `/openapi.json`, and `/docs` over HTTP, drives the CLI against the
+  running container, and tears the stack down.
 - `skill/telegram-usage/`: installable agent skill and CLI wrapper.
 - `skill/telegram-usage/scripts/telegram-cli.sh`: host-side CLI wrapper.
 - `skill/telegram-usage/tests/`: offline CLI acceptance suite — `mock_api.py`
   (stdlib mock API server) and `run-cli-tests.sh` (resource/exit-code checks).
 - `install-skill.sh`: host installer for linking the skill into a project or
   user-level agent directory.
+- `docs/smoke-test.md`: manual checklist for verifying the system against a
+  real Telegram account.
 - `data/`: bind-mounted session storage, ignored except for `.gitkeep`.
 
 ## Project Defaults

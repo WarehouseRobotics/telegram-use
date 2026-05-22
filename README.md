@@ -31,4 +31,23 @@ All tool results that include Telegram user-controlled content are sanitized and
 2. run `docker compose up`
 3. detach it or in another CLI, cd to the working copy
 4. run `./install-skill.sh path-to-a-project` to install the skill locally for a project, or `./install-skill.sh ~` to install globally
-5. Start using the skill inside of your agent by asking Telegram-specific questions. 
+5. Start using the skill inside of your agent by asking Telegram-specific questions.
+
+## Verification
+
+- Offline, account-free end-to-end check (runs the API and CLI test suites,
+  builds and starts the Docker stack, checks `/health`, `/openapi.json`, and
+  `/docs`, drives the CLI against it, then tears down):
+
+  ```sh
+  scripts/verify-e2e.sh
+  ```
+
+- API-only offline test suite:
+
+  ```sh
+  docker compose --profile test run --rm --build tests
+  ```
+
+- Verifying against a real Telegram account: follow the manual checklist in
+  [docs/smoke-test.md](docs/smoke-test.md).

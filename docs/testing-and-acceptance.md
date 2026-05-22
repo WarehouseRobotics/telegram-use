@@ -20,6 +20,39 @@ docker compose logs api
 docker compose down
 ```
 
+## End-to-End Verification
+
+`scripts/verify-e2e.sh` is the single command that exercises the whole system
+as a unit. It is fully offline and account-free — every step is read-only and
+safe, and it never performs a destructive or account-modifying Telegram
+operation.
+
+```sh
+scripts/verify-e2e.sh
+```
+
+The script runs, in order:
+
+1. The offline API test suite via the Docker `test` stage
+   (`docker compose --profile test run --rm --build tests`).
+2. The offline CLI acceptance suite (`run-cli-tests.sh`).
+3. A Docker build and `docker compose up -d --build` of the real API stack.
+4. Live HTTP checks against the running container: it polls `GET /health`,
+   asserts a well-formed, secrets-free success envelope, validates that
+   `GET /openapi.json` serves a `3.x` schema documenting `/health`, and confirms
+   `GET /docs` is served.
+5. The host CLI (`telegram-cli.sh health`) driven against the running
+   container, proving the host → CLI → HTTP → container path.
+6. A clean `docker compose down` teardown (skip with `--keep-up`).
+
+It exits `0` only when every step passes. The only Telegram-touching call is
+`GET /health`, which is designed to work before credentials are configured.
+Useful flags: `--skip-tests`, `--skip-cli-tests`, `--keep-up`, `-h`.
+`API_PORT` selects the published host port (default `8108`).
+
+Verification against a real Telegram account is a separate, human-driven
+checklist — see [smoke-test.md](smoke-test.md).
+
 ## Automated Tests
 
 The automated test suite runs fully offline (no live Telegram account, no
@@ -95,16 +128,18 @@ required.
 
 ## Manual Smoke Tests
 
-Run these only with a test Telegram account or explicit user approval:
+The live smoke test verifies the system against a **real Telegram account**.
+The full step-by-step checklist lives in [smoke-test.md](smoke-test.md); run it
+only with a test Telegram account or explicit user approval. It covers:
 
-- Start the API with `API_PORT=8108`.
-- Confirm `/health` reports `credentials_configured: true`.
-- Authenticate or confirm an existing session.
-- List chats and inspect one chat.
-- Search messages in a low-risk chat.
-- Send a test message to a private saved/test chat after confirmation.
-- Download harmless media into `./data/downloads`.
-- Confirm the CLI returns useful IDs for follow-up operations.
+- Starting the API with `API_PORT=8108`.
+- Confirming `/health` reports `credentials_configured: true`.
+- Authenticating or confirming an existing session.
+- Listing chats and inspecting one chat.
+- Searching messages in a low-risk chat.
+- Sending a test message to a private saved/test chat after confirmation.
+- Downloading harmless media into `./data/downloads`.
+- Confirming the CLI returns useful IDs for follow-up operations.
 
 ## Documentation Acceptance Checklist
 
