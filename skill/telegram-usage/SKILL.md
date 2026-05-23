@@ -70,7 +70,7 @@ Common options (accept `--opt value` or `--opt=value`, any position):
   JSON locally before any HTTP call.
 - `--format json|text` — output format for this call (default `json`).
 - `--account LABEL` — account label (default `default`).
-- `--limit N`, `--offset N` — pagination for list/search commands.
+- `--limit N`, `--offset N` — pagination for list/search commands. Max limit is usually N=100.
 - `--radius N` (aliases `--before N`, `--after N`) — context window size for
   `messages context`.
 - `--max-id N` — upper message id for `messages read`.
