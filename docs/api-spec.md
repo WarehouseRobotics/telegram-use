@@ -60,7 +60,7 @@ Error messages must be safe to show to an agent. Do not include secrets,
 authorization codes, session strings, raw request headers, or unredacted
 Telegram exceptions when they contain sensitive values.
 
-The envelope models and helpers are implemented in `api/app/models.py`
+The envelope models and helpers are implemented in `api/app/models/`
 (`SuccessEnvelope[T]`, `PaginationMeta`, `ErrorEnvelope`, `ErrorDetail`, and the
 `success`/`paginated` builders). The exception handlers in `api/app/main.py`
 guarantee that every failure path — `ApiError`, request validation, HTTP
@@ -355,7 +355,7 @@ sanitized before it crosses into a real Telegram action.
 
 Response models `ChatSummary`, `MessageSummary`, `MessageLink`, `ReadReceipt`,
 `SentMessage`, `MessageDeletion`, and `ReactionResult`, and request models
-`SendMessageRequest` and `SetReactionRequest`, live in `api/app/models.py`. The
+`SendMessageRequest` and `SetReactionRequest`, live in `api/app/models/`. The
 summary models use `extra="allow"` and act as OpenAPI documentation aids; the
 `normalize.py` serializers remain the single source of truth for the actual
 payload shape. The request models use `extra="forbid"` so unknown fields are
@@ -429,7 +429,7 @@ stable user id so a CLI/skill can drive a human confirmation flow.
 
 Response models `UserSummary`, `ContactMutation`, and `DirectChat`
 (`extra="allow"`) and the request model `AddContactRequest` (`extra="forbid"`)
-live in `api/app/models.py`. The summary models act as OpenAPI documentation
+live in `api/app/models/`. The summary models act as OpenAPI documentation
 aids; the `normalize.py` serializers remain the single source of truth for the
 user payload shape.
 
@@ -503,7 +503,7 @@ via `require_authorized` and map Telethon faults through `map_telegram_error`;
 
 Request models `MediaUploadRequest` and `SendMediaRequest` (`extra="forbid"`)
 and response models `MediaUploadRef`, `MediaSummary`, `SentMedia`, and
-`DownloadedMedia` (`extra="allow"`) live in `api/app/models.py`.
+`DownloadedMedia` (`extra="allow"`) live in `api/app/models/`.
 
 ## Profile, Folders, and Drafts
 
@@ -595,7 +595,7 @@ Request models `UpdateProfileRequest`, `SetUsernameRequest`,
 `ReorderFoldersRequest`, and `SaveDraftRequest` (`extra="forbid"`) and response
 models `AccountProfile`, `ProfileUpdate`, `PrivacySettings`, `Folder`,
 `FolderChange`, `Draft`, and `DraftChange` (`extra="allow"`) live in
-`api/app/models.py`. The response models act as OpenAPI documentation aids; the
+`api/app/models/`. The response models act as OpenAPI documentation aids; the
 `normalize.py` serializers remain the single source of truth for the payload
 shape.
 

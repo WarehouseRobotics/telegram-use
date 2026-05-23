@@ -22,7 +22,7 @@ build the project from the current skeleton without guessing behavior.
 - `api/`: FastAPI application and Docker image for Telegram client access.
 - `api/app/main.py`: API entrypoint, app factory, lifespan, exception handlers.
 - `api/app/config.py`: environment-derived settings and safe validation.
-- `api/app/models.py`: typed response envelope, pagination, and OpenAPI models.
+- `api/app/models/`: typed response envelope, pagination, and OpenAPI models.
 - `api/app/errors.py`: structured error model, stable error codes, `ApiError`.
 - `api/app/telegram.py`: `TelegramClientManager` — Telethon client lifecycle,
   session handling, and auth state.
