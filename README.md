@@ -27,11 +27,46 @@ All tool results that include Telegram user-controlled content are sanitized and
 
 ## Installation
 
-1. Clone the repo, cd to the working copy
-2. run `docker compose up`
-3. detach it or in another CLI, cd to the working copy
-4. run `./install-skill.sh path-to-a-project` to install the skill locally for a project, or `./install-skill.sh ~` to install globally
-5. Start using the skill inside of your agent by asking Telegram-specific questions.
+1. Clone the repo and cd to the working copy.
+2. Create `.env` from the example and fill in `TELEGRAM_APP_ID` and
+   `TELEGRAM_API_HASH` from my.telegram.org/apps:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+3. Generate a Telegram `StringSession` and write it into `.env`:
+
+   ```sh
+   ./authenticate.sh
+   ```
+
+   Follow the Telegram prompts in your terminal. The script prints the
+   resulting `TELEGRAM_SESSION=...` value and updates `.env`; keep that value
+   private.
+
+4. Start the Dockerized API:
+
+   ```sh
+   docker compose up -d
+   ```
+
+5. Confirm the session is authenticated:
+
+   ```sh
+   skill/telegram-usage/scripts/telegram-cli.sh accounts connect
+   skill/telegram-usage/scripts/telegram-cli.sh accounts me
+   ```
+
+6. Install the skill for a project or globally:
+
+   ```sh
+   ./install-skill.sh path-to-a-project
+   ./install-skill.sh ~
+   ```
+
+7. Start using the skill inside of your agent by asking Telegram-specific
+   questions.
 
 ## Verification
 
