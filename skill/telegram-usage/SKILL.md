@@ -6,8 +6,9 @@ description: Use the local Telegram client API through the telegram-cli.sh wrapp
 # Telegram usage
 
 Use this skill to help the user manage their own Telegram account: finding
-important messages, summarizing chats, drafting and sending replies, inspecting
-account context, handling media, and managing groups or channels.
+important messages, summarizing chats, drafting and sending replies, inspecting account context, handling media, and managing groups or channels.
+
+Note: the skill script needs to make HTTP requests to the API server in the Docker container.
 
 ## How it works
 
@@ -139,6 +140,15 @@ scripts/telegram-cli.sh messages send "@example" --json '{"text":"hi"}' --dry-ru
 # Download message media into ./data/downloads
 scripts/telegram-cli.sh media download "@example" 12345 --output invoice.pdf
 ```
+
+## Useful Telegram Idioms
+
+Produce a compact message list for analysis:
+
+```bash
+scripts/telegram-cli.sh messages list CHANNEL_ID --limit 100 | sed -n '/^{/,$p' | jq -r '.data[] | [.id,.date,(.sender.username // .sender.display_name // ""),((.text // "")|gsub("\n";" ")|.[0:220])] | @tsv
+```
+
 
 ## Failure handling
 
