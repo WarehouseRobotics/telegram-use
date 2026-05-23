@@ -70,6 +70,8 @@ build the project from the current skeleton without guessing behavior.
 - Host API port: `8108`.
 - Container API port: `8000`.
 - Base URL: `http://localhost:8108`.
+- Optional local API hardening: `./harden.sh` generates `API_KEY`; direct HTTP
+  calls then need `X-API-Key`, while the CLI sends it automatically.
 - API service name: `api`.
 - Docker image name: `telegram-client-api:latest`.
 - Compose project: `telegram-mcp`.

@@ -16,6 +16,7 @@
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "${HERE}/../../.." && pwd)"
 CLI="${HERE}/../scripts/telegram-cli.sh"
 MOCK="${HERE}/mock_api.py"
 PORT=8199
@@ -136,6 +137,32 @@ expect_json "dry-run send prints JSON preview" -- \
 expect_json_field "dry-run marks dry_run=true" "true" ".dry_run" -- \
   "$CLI" messages send "@x" --json '{"text":"hi"}' --dry-run
 
+# harden.sh should be idempotent and should not print the generated token.
+tmp_root="$(mktemp -d 2>/dev/null)"
+if [ -n "$tmp_root" ]; then
+  mkdir -p "${tmp_root}/skill/telegram-usage/scripts"
+  cp "${ROOT}/harden.sh" "${tmp_root}/harden.sh"
+  cp "${ROOT}/.env.example" "${tmp_root}/.env.example"
+  cp "$CLI" "${tmp_root}/skill/telegram-usage/scripts/telegram-cli.sh"
+  chmod +x "${tmp_root}/harden.sh" "${tmp_root}/skill/telegram-usage/scripts/telegram-cli.sh"
+  harden_out="$(cd "$tmp_root" && ./harden.sh 2>&1)"
+  first_key="$(grep -E '^API_KEY=' "${tmp_root}/.env" | tail -n 1 | cut -d= -f2-)"
+  harden_out_second="$(cd "$tmp_root" && ./harden.sh 2>&1)"
+  second_key="$(grep -E '^API_KEY=' "${tmp_root}/.env" | tail -n 1 | cut -d= -f2-)"
+  env_count="$(grep -c '^API_KEY=' "${tmp_root}/.env")"
+  cli_count="$(grep -c '^TELEGRAM_API_KEY=' "${tmp_root}/skill/telegram-usage/scripts/telegram-cli.sh")"
+  if [ -n "$first_key" ] && [ -n "$second_key" ] \
+    && [ "$env_count" -eq 1 ] && [ "$cli_count" -eq 1 ] \
+    && ! printf '%s\n%s' "$harden_out" "$harden_out_second" | grep -F "$first_key" >/dev/null 2>&1 \
+    && ! printf '%s\n%s' "$harden_out" "$harden_out_second" | grep -F "$second_key" >/dev/null 2>&1; then
+    pass "harden.sh writes one API_KEY and one CLI default without printing secrets"
+  else
+    fail "harden.sh idempotence/secret check" "env_count=${env_count} cli_count=${cli_count}"
+  fi
+else
+  fail "harden.sh temp workspace" "mktemp failed"
+fi
+
 # --- start the mock API ------------------------------------------------------
 echo
 echo "== Live checks against mock API =="
@@ -249,6 +276,32 @@ fi
 
 # text-mode success summary should still succeed (exit 0).
 expect_exit "text mode success exits 0" 0 -- "$CLI" chats list --format text
+
+# --- API key header support --------------------------------------------------
+kill "$MOCK_PID" >/dev/null 2>&1 || true
+wait "$MOCK_PID" 2>/dev/null || true
+MOCK_PID=""
+
+MOCK_API_KEY="mock-secret" "$PYTHON" "$MOCK" "$PORT" >/dev/null 2>&1 &
+MOCK_PID=$!
+ready=0
+for _ in $(seq 1 50); do
+  if curl -s --max-time 1 -H "X-API-Key: mock-secret" "${BASE_URL}/health" >/dev/null 2>&1; then
+    ready=1
+    break
+  fi
+  sleep 0.1
+done
+if [ "$ready" -eq 1 ]; then
+  expect_json "auth mock accepts TELEGRAM_API_KEY header" -- \
+    env TELEGRAM_API_KEY="mock-secret" "$CLI" health
+  expect_exit "auth mock rejects missing TELEGRAM_API_KEY as API error" 1 -- \
+    env TELEGRAM_API_KEY="" "$CLI" health
+  expect_exit "auth mock rejects wrong TELEGRAM_API_KEY as API error" 1 -- \
+    env TELEGRAM_API_KEY="wrong-secret" "$CLI" health
+else
+  fail "auth mock startup" "mock API did not restart with API key requirement"
+fi
 
 # --- results -----------------------------------------------------------------
 echo

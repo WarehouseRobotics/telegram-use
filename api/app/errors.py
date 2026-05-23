@@ -23,6 +23,7 @@ class ErrorCode(str, Enum):
     validation_error = "validation_error"
     method_not_allowed = "method_not_allowed"
     bad_request = "bad_request"
+    api_key_required = "api_key_required"
 
     # --- configuration -----------------------------------------------------
     config_invalid = "config_invalid"

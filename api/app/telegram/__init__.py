@@ -1,8 +1,14 @@
 """Telethon client lifecycle management for the Telegram Client API.
 
-This package owns Telegram connectivity. It preserves the historical
-``app.telegram`` import surface while splitting the implementation across
-focused modules.
+This package owns Telegram connectivity. It re-exports the names actually
+imported by in-repo callers and tests (``TelegramClientManager``, the
+``manager`` singleton, ``DEFAULT_ACCOUNT``, the factory protocols, and the
+``sanitize_text`` / ``me_to_safe_dict`` / ``_safe_telegram_error`` aliases
+that previously lived on ``app.telegram``) while splitting the implementation
+across focused modules. Private internals that were module-level in the old
+single-file ``app.telegram`` (``_AccountClient``, ``_RECENT_DIALOG_SCAN_CAP``,
+the module-level ``logger``) now live inside their submodules and are no
+longer reachable via ``from app.telegram import ...``.
 """
 
 from __future__ import annotations

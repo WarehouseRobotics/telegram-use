@@ -68,6 +68,17 @@ All tool results that include Telegram user-controlled content are sanitized and
 7. Start using the skill inside of your agent by asking Telegram-specific
    questions.
 
+## Optional Local API Hardening
+
+Run `./harden.sh` to generate a local `API_KEY`, write it to `.env`, and bake
+the same token into `skill/telegram-usage/scripts/telegram-cli.sh`. After
+restarting the Docker stack, every API route requires `X-API-Key`; the CLI sends
+it automatically. Direct `curl` calls need the header:
+
+```sh
+curl -s -H "X-API-Key: <api_key>" http://localhost:8108/health
+```
+
 ## Verification
 
 - Offline, account-free end-to-end check (runs the API and CLI test suites,

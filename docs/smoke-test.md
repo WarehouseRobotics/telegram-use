@@ -47,6 +47,13 @@ docker compose ps
 curl -s http://localhost:8108/health | jq .
 ```
 
+If you have run `./harden.sh`, include the generated local header for direct
+HTTP checks:
+
+```sh
+curl -s -H "X-API-Key: <api_key>" http://localhost:8108/health | jq .
+```
+
 - [ ] `docker compose ps` shows the `api` service `running` (and `healthy`
       once the healthcheck settles).
 - [ ] `GET /health` returns `"ok": true` with `data.status == "ok"`.

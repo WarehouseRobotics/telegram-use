@@ -24,7 +24,7 @@ services:
         - CMD
         - python
         - -c
-        - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health').status == 200 else 1)
+        - "import os,urllib.request,sys; key=os.environ.get('API_KEY','').strip(); headers={'X-API-Key': key} if key else {}; req=urllib.request.Request('http://127.0.0.1:8000/health',headers=headers); sys.exit(0 if urllib.request.urlopen(req).status == 200 else 1)"
       interval: 30s
       timeout: 5s
       retries: 3

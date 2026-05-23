@@ -20,6 +20,12 @@ docker compose logs api
 docker compose down
 ```
 
+If `./harden.sh` has enabled `API_KEY`, direct HTTP checks need the local header:
+
+```sh
+curl -s -H "X-API-Key: <api_key>" http://localhost:8108/health
+```
+
 ## End-to-End Verification
 
 `scripts/verify-e2e.sh` is the single command that exercises the whole system
@@ -40,7 +46,8 @@ The script runs, in order:
 4. Live HTTP checks against the running container: it polls `GET /health`,
    asserts a well-formed, secrets-free success envelope, validates that
    `GET /openapi.json` serves a `3.x` schema documenting `/health`, and confirms
-   `GET /docs` is served.
+   `GET /docs` is served. When `.env` contains `API_KEY`, the script sends
+   `X-API-Key` for these direct checks.
 5. The host CLI (`telegram-cli.sh health`) driven against the running
    container, proving the host → CLI → HTTP → container path.
 6. A clean `docker compose down` teardown (skip with `--keep-up`).

@@ -72,15 +72,25 @@ def test_safe_summary_contains_no_secrets() -> None:
     env = dict(
         _VALID_ENV,
         TELEGRAM_SESSION="super-secret-session-token",
+        API_KEY="local-secret-api-key",
     )
     settings = load_settings(env=env)
     summary = settings.safe_summary()
     serialized = repr(summary)
     assert _VALID_ENV["TELEGRAM_API_HASH"] not in serialized
     assert "super-secret-session-token" not in serialized
+    assert "local-secret-api-key" not in serialized
     assert set(summary.keys()) == {
         "credentials_configured",
         "session_mode",
         "config_valid",
         "config_errors",
     }
+
+
+def test_api_key_is_optional_and_trimmed() -> None:
+    settings = load_settings(env=dict(_VALID_ENV, API_KEY="  local-key  "))
+    assert settings.api_key == "local-key"
+
+    blank = load_settings(env=dict(_VALID_ENV, API_KEY="   "))
+    assert blank.api_key is None

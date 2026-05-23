@@ -10,6 +10,7 @@
 #
 # Environment:
 #   TELEGRAM_API_BASE_URL  API base URL              (default http://localhost:8108)
+#   TELEGRAM_API_KEY       optional local API key    (default empty)
 #   TELEGRAM_ACCOUNT       default account label     (default default)
 #   TELEGRAM_OUTPUT        json | text               (default json)
 #   TELEGRAM_CLI_TIMEOUT   request timeout, seconds  (default 30)
@@ -32,6 +33,8 @@ EX_FILE=4
 
 # --- configuration ------------------------------------------------------------
 API_BASE_URL="${TELEGRAM_API_BASE_URL:-http://localhost:8108}"
+# Managed by harden.sh. Keep this assignment on one line.
+TELEGRAM_API_KEY="${TELEGRAM_API_KEY:-0a0779d5cd39ff25eb513c22438c4e469d1f014853f2aab2ee7fe700088b9c0d}"
 DEFAULT_ACCOUNT="${TELEGRAM_ACCOUNT:-default}"
 OUTPUT_FORMAT="${TELEGRAM_OUTPUT:-json}"
 CLI_TIMEOUT="${TELEGRAM_CLI_TIMEOUT:-30}"
@@ -94,6 +97,7 @@ OPTIONS
 
 ENVIRONMENT
   TELEGRAM_API_BASE_URL  API base URL             (default http://localhost:8108)
+  TELEGRAM_API_KEY       optional local API key    (default empty)
   TELEGRAM_ACCOUNT       default account label    (default default)
   TELEGRAM_OUTPUT        json | text              (default json)
   TELEGRAM_CLI_TIMEOUT   request timeout, seconds (default 30)
@@ -209,6 +213,11 @@ api_request() {
   local method="$1" path="$2" body="${3:-}"
   local url="${API_BASE_URL}${path}"
   local tmp_body curl_status raw
+  local auth_args=()
+
+  if [ -n "$TELEGRAM_API_KEY" ]; then
+    auth_args=(--header "X-API-Key: ${TELEGRAM_API_KEY}")
+  fi
 
   tmp_body="$(mktemp 2>/dev/null)" || network_error "could not create temp file"
   # shellcheck disable=SC2064
@@ -221,6 +230,7 @@ api_request() {
       --request "$method" \
       --header 'Content-Type: application/json' \
       --header 'Accept: application/json' \
+      ${auth_args[@]+"${auth_args[@]}"} \
       --data "$body" \
       --output "$tmp_body" \
       --write-out '%{http_code}' \
@@ -231,6 +241,7 @@ api_request() {
       --connect-timeout "$CLI_TIMEOUT" --max-time "$CLI_TIMEOUT" \
       --request "$method" \
       --header 'Accept: application/json' \
+      ${auth_args[@]+"${auth_args[@]}"} \
       --output "$tmp_body" \
       --write-out '%{http_code}' \
       "$url" 2>/dev/null)"

@@ -59,10 +59,12 @@ The API reads configuration from environment variables:
 - `TELEGRAM_SESSION_NAME`: file session name, default `telegram`.
 - `DATA_DIR`: container data directory, default `/data`.
 - `API_PORT`: host-side Compose port, default `8108`.
+- `API_KEY`: optional local API hardening token. When set and non-empty, every
+  HTTP route requires an `X-API-Key` header with this value.
 
 The API exposes safe derived config only — credential presence, session mode,
-and a validity flag. It must not expose hashes, session strings, authorization
-codes, or expanded `.env` contents.
+and a validity flag. It must not expose hashes, session strings, API keys,
+authorization codes, or expanded `.env` contents.
 
 Configuration is loaded once at import time by `app.config.load_settings`,
 which accepts an explicit env mapping for testability. Validation is
@@ -72,6 +74,11 @@ recorded as a secret-free string in `Settings.errors` rather than crashing the
 process, so `/health` stays available. Endpoints that need Telegram
 credentials are responsible for refusing to run when the configuration is
 invalid.
+
+When `API_KEY` is present, FastAPI middleware checks `X-API-Key` with a
+constant-time comparison before routing. Missing or wrong keys return the
+standard error envelope with `api_key_required` (`401`). The Docker healthcheck,
+CLI wrapper, and verification script all send the header when configured.
 
 ## Telethon Client Lifecycle
 

@@ -56,10 +56,13 @@ fi
 
 CLI="${ROOT}/skill/telegram-usage/scripts/telegram-cli.sh"
 CLI_TESTS="${ROOT}/skill/telegram-usage/tests/run-cli-tests.sh"
+ENV_FILE="${ROOT}/.env"
 
 API_PORT="${API_PORT:-8108}"
 BASE_URL="http://localhost:${API_PORT}"
 HEALTH_RETRIES="${E2E_HEALTH_RETRIES:-60}"
+API_KEY="${API_KEY:-}"
+CURL_API_KEY_HEADER=()
 
 SKIP_TESTS=0
 SKIP_CLI_TESTS=0
@@ -68,6 +71,37 @@ KEEP_UP=0
 STEP_PASS=0
 STEP_FAIL=0
 STACK_STARTED=0
+
+# --- .env helpers ------------------------------------------------------------
+trim_env_value() {
+  sed \
+    -e 's/^[[:space:]]*//' \
+    -e 's/[[:space:]]*$//' \
+    -e 's/^"//' \
+    -e 's/"$//' \
+    -e "s/^'//" \
+    -e "s/'$//"
+}
+
+read_env_value() {
+  local key="$1" line value
+
+  line="$(grep -E "^${key}=" "$ENV_FILE" 2>/dev/null | tail -n 1 || true)"
+  if [ -z "$line" ]; then
+    printf ''
+    return
+  fi
+
+  value="${line#*=}"
+  printf '%s' "$value" | trim_env_value
+}
+
+if [ -z "$API_KEY" ]; then
+  API_KEY="$(read_env_value API_KEY)"
+fi
+if [ -n "$API_KEY" ]; then
+  CURL_API_KEY_HEADER=(-H "X-API-Key: ${API_KEY}")
+fi
 
 # --- output helpers ----------------------------------------------------------
 heading() { printf '\n=== %s ===\n' "$1"; }
@@ -84,6 +118,10 @@ bad() {
 }
 
 info() { printf '      %s\n' "$1"; }
+
+curl_api() {
+  curl ${CURL_API_KEY_HEADER[@]+"${CURL_API_KEY_HEADER[@]}"} "$@"
+}
 
 usage() {
   cat <<'EOF'
@@ -211,7 +249,7 @@ else
   health_body=""
   ready=0
   for ((i = 0; i < HEALTH_RETRIES; i++)); do
-    health_body="$(curl -fsS --max-time 5 "${BASE_URL}/health" 2>/dev/null)"
+    health_body="$(curl_api -fsS --max-time 5 "${BASE_URL}/health" 2>/dev/null)"
     if [ -n "$health_body" ]; then
       ready=1
       break
@@ -254,7 +292,7 @@ else
   fi
 
   # 4c. OpenAPI schema must be served and look like a 3.x document.
-  openapi_body="$(curl -fsS --max-time 10 "${BASE_URL}/openapi.json" 2>/dev/null)"
+  openapi_body="$(curl_api -fsS --max-time 10 "${BASE_URL}/openapi.json" 2>/dev/null)"
   if [ -n "$openapi_body" ]; then
     if command -v jq >/dev/null 2>&1; then
       if printf '%s' "$openapi_body" \
@@ -275,7 +313,7 @@ else
   fi
 
   # 4d. The interactive docs page must be served.
-  if curl -fsS --max-time 10 "${BASE_URL}/docs" >/dev/null 2>&1; then
+  if curl_api -fsS --max-time 10 "${BASE_URL}/docs" >/dev/null 2>&1; then
     ok "GET /docs serves the interactive API docs"
   else
     bad "GET /docs" "no response from ${BASE_URL}/docs"

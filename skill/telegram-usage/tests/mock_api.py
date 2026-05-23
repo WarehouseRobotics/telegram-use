@@ -12,6 +12,7 @@ well-formed envelope with the right HTTP status.
 """
 
 import json
+import os
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -433,6 +434,14 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _dispatch(self, method):
+        required_key = os.environ.get("MOCK_API_KEY", "").strip()
+        if required_key and self.headers.get("X-API-Key") != required_key:
+            status, payload = error(
+                "api_key_required", "A valid X-API-Key header is required.", 401
+            )
+            self._send(status, payload)
+            return
+
         parsed = urlparse(self.path)
         path = parsed.path
         query = parse_qs(parsed.query)

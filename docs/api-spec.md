@@ -13,6 +13,8 @@ All stable endpoints should:
 - Normalize Telethon objects into JSON-safe dictionaries.
 - Sanitize Telegram user-controlled text fields before returning them.
 - Return structured errors instead of raw tracebacks.
+- When `API_KEY` is configured, require `X-API-Key` on every route, including
+  `/health`, `/docs`, and `/openapi.json`.
 
 ## Response Envelope
 
@@ -73,7 +75,8 @@ with no traceback.
 The `error.code` field uses a stable enum (`api/app/errors.py`, `ErrorCode`).
 Values are part of the contract and must not change once published:
 
-- `not_found`, `validation_error`, `method_not_allowed`, `bad_request`
+- `not_found`, `validation_error`, `method_not_allowed`, `bad_request`,
+  `api_key_required`
 - `config_invalid`, `credentials_missing`
 - `telegram_auth_required`, `telegram_unauthorized`, `telegram_flood_wait`,
   `telegram_entity_not_found`, `telegram_permission_denied`, `telegram_error`
@@ -113,6 +116,13 @@ only secret-free derived status:
 When configuration is invalid (for example a non-numeric `TELEGRAM_APP_ID`),
 `/health` still responds `200` with `config_valid: false` and a list of
 secret-free `config_errors`; the offending values are never echoed back.
+
+If `API_KEY` is set, `/health` requires `X-API-Key` like every other route.
+Direct callers should send:
+
+```sh
+curl -s -H "X-API-Key: <api_key>" http://localhost:8108/health
+```
 
 ## Account Endpoints
 

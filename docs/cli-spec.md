@@ -13,6 +13,8 @@ The wrapper is not containerized. It talks to the local API at
 
 - `TELEGRAM_API_BASE_URL`: override API base URL, default
   `http://localhost:8108`.
+- `TELEGRAM_API_KEY`: optional local API key. `harden.sh` writes the generated
+  token into the wrapper as the default, so agents do not need host env setup.
 - `TELEGRAM_ACCOUNT`: optional default account label, default `default`.
 - `TELEGRAM_OUTPUT`: `json` or `text`, default `json`.
 - `TELEGRAM_CLI_TIMEOUT`: request timeout in seconds, default `30`.
@@ -91,6 +93,7 @@ non-negative integers and are validated locally before any HTTP call. A literal
 
 - Use `curl` or another POSIX-available HTTP client.
 - Send and receive JSON for API calls.
+- Include `X-API-Key` when `TELEGRAM_API_KEY` is non-empty.
 - Add query parameters for account, pagination, search, and format controls.
 - Pass request bodies from `--json BODY` exactly as JSON.
 - Fail fast on malformed arguments before making an HTTP request.

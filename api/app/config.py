@@ -28,6 +28,7 @@ class Settings:
     session_string: str | None
     session_name: str
     data_dir: str
+    api_key: str | None
     errors: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -105,6 +106,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         session_name = "telegram"
 
     data_dir = (source.get("DATA_DIR") or "").strip() or "/data"
+    api_key = (source.get("API_KEY") or "").strip() or None
 
     # Partial credentials are a configuration mistake worth flagging, but only
     # when exactly one of the pair is present (both-empty is a valid
@@ -121,6 +123,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         session_string=session_string,
         session_name=session_name,
         data_dir=data_dir,
+        api_key=api_key,
         errors=tuple(errors),
     )
 

@@ -9,6 +9,7 @@ added by later implementation slices.
 from __future__ import annotations
 
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, cast
 
@@ -45,6 +46,7 @@ DESCRIPTION = (
 # Standard error responses advertised on every route so the OpenAPI schema is
 # complete enough for an agent to discover failure shapes.
 COMMON_ERROR_RESPONSES: dict[int | str, dict[str, object]] = {
+    401: {"model": ErrorEnvelope, "description": "API key required or invalid."},
     422: {"model": ErrorEnvelope, "description": "Request validation failed."},
     500: {"model": ErrorEnvelope, "description": "Unexpected internal error."},
     503: {
@@ -204,6 +206,21 @@ def create_app() -> FastAPI:
     )
 
     # --- exception handlers: every error path yields the error envelope ----
+
+    @app.middleware("http")
+    async def require_api_key(request: Request, call_next):
+        if settings.api_key is None:
+            return await call_next(request)
+
+        supplied = request.headers.get("X-API-Key") or ""
+        if not secrets.compare_digest(supplied, settings.api_key):
+            return _error_response(
+                status_code=401,
+                code=ErrorCode.api_key_required,
+                message="A valid X-API-Key header is required.",
+            )
+
+        return await call_next(request)
 
     @app.exception_handler(ApiError)
     async def handle_api_error(_: Request, exc: ApiError) -> JSONResponse:
