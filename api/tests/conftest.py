@@ -148,6 +148,43 @@ class FakeForwardHeader:
         self.channel_post = channel_post
 
 
+class FakeReactionEmoji:
+    """A minimal stand-in for Telethon's ``ReactionEmoji``."""
+
+    def __init__(self, emoticon: str | None) -> None:
+        self.emoticon = emoticon
+
+
+class FakeReactionCustomEmoji:
+    """A minimal stand-in for Telethon's ``ReactionCustomEmoji``."""
+
+    def __init__(self, document_id: int | object) -> None:
+        self.document_id = document_id
+
+
+class FakeReactionCount:
+    """A minimal stand-in for Telethon's ``ReactionCount``."""
+
+    def __init__(self, reaction: object, count: int | object) -> None:
+        self.reaction = reaction
+        self.count = count
+
+
+class FakeMessageReactions:
+    """A minimal stand-in for Telethon's ``MessageReactions``."""
+
+    def __init__(
+        self,
+        results: list[object] | None = None,
+        *,
+        recent_reactions: list[object] | None = None,
+        top_reactors: list[object] | None = None,
+    ) -> None:
+        self.results = results or []
+        self.recent_reactions = recent_reactions
+        self.top_reactors = top_reactors
+
+
 class FakeMessage:
     """A minimal stand-in for a Telethon ``Message`` object."""
 
@@ -160,6 +197,7 @@ class FakeMessage:
         sender: FakeUser | None = None,
         media: object | None = None,
         fwd_from: FakeForwardHeader | None = None,
+        reactions: object | None = None,
     ) -> None:
         self.id = message_id
         self.message = message
@@ -171,6 +209,7 @@ class FakeMessage:
         self.sender = sender
         self.media = media
         self.fwd_from = fwd_from
+        self.reactions = reactions
 
 
 class MessageEmpty:

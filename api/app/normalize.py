@@ -742,6 +742,54 @@ def forward_to_dict(fwd: object) -> dict[str, object] | None:
     }
 
 
+def reaction_to_dict(reaction: object) -> dict[str, object]:
+    """Normalize a Telethon ``Reaction`` without exposing actor identity."""
+    emoji = sanitize_text(getattr(reaction, "emoticon", None))
+    if emoji is not None:
+        return {"type": "emoji", "emoji": emoji}
+
+    custom_emoji_id = _safe_int(getattr(reaction, "document_id", None))
+    if custom_emoji_id is not None:
+        return {
+            "type": "custom_emoji",
+            "custom_emoji_id": custom_emoji_id,
+        }
+
+    if type(reaction).__name__ == "ReactionPaid":
+        return {"type": "paid"}
+
+    return {"type": "unknown"}
+
+
+def reaction_count_to_dict(item: object) -> dict[str, object] | None:
+    """Normalize one aggregate ``ReactionCount`` entry."""
+    count = _safe_int(getattr(item, "count", None))
+    if count is None or count < 0:
+        return None
+    result = reaction_to_dict(getattr(item, "reaction", None))
+    result["count"] = count
+    return result
+
+
+def reactions_to_dict(reactions: object) -> dict[str, object] | None:
+    """Normalize aggregate message reaction counts, omitting reactor lists."""
+    if reactions is None:
+        return None
+    counts = [
+        item
+        for item in (
+            reaction_count_to_dict(raw)
+            for raw in getattr(reactions, "results", None) or []
+        )
+        if item is not None
+    ]
+    return {
+        "counts": counts,
+        "total_count": sum(item["count"] for item in counts),
+        "sanitized": True,
+    }
+
+
 def message_to_dict(message: object) -> dict[str, object] | None:
     """Normalize a Telethon ``Message`` into a safe, JSON-serializable dict.
 
@@ -776,6 +824,7 @@ def message_to_dict(message: object) -> dict[str, object] | None:
         ),
         "media": media_to_dict(media),
         "forward": forward_to_dict(getattr(message, "fwd_from", None)),
+        "reactions": reactions_to_dict(getattr(message, "reactions", None)),
         "sanitized": True,
     }
 

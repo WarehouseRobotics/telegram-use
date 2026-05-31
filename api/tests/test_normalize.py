@@ -33,6 +33,10 @@ from tests.conftest import (
     FakeChat,
     FakeForwardHeader,
     FakeMessage,
+    FakeMessageReactions,
+    FakeReactionCount,
+    FakeReactionCustomEmoji,
+    FakeReactionEmoji,
     FakeTelethonClient,
     FakeUser,
 )
@@ -543,6 +547,65 @@ def test_message_to_dict_includes_sanitized_sender_and_forward() -> None:
     assert "15555550123" not in repr(data)
     assert data["forward"] is not None
     assert "\n" not in (data["forward"]["from_name"] or "")
+
+
+def test_message_to_dict_includes_reaction_counts_only() -> None:
+    paid = type("ReactionPaid", (), {})()
+    reactions = FakeMessageReactions(
+        [
+            FakeReactionCount(FakeReactionEmoji("👍"), 4),
+            FakeReactionCount(FakeReactionCustomEmoji(123456789), 2),
+            FakeReactionCount(paid, 1),
+        ],
+        recent_reactions=[{"peer_id": 99}],
+        top_reactors=[{"user_id": 100}],
+    )
+    msg = FakeMessage(reactions=reactions)
+
+    data = message_to_dict(msg)
+
+    assert data is not None
+    assert data["reactions"] == {
+        "counts": [
+            {"type": "emoji", "emoji": "👍", "count": 4},
+            {
+                "type": "custom_emoji",
+                "custom_emoji_id": 123456789,
+                "count": 2,
+            },
+            {"type": "paid", "count": 1},
+        ],
+        "total_count": 7,
+        "sanitized": True,
+    }
+    assert "peer_id" not in repr(data["reactions"])
+    assert "user_id" not in repr(data["reactions"])
+
+
+def test_message_to_dict_reactions_none_when_absent() -> None:
+    data = message_to_dict(FakeMessage(reactions=None))
+    assert data is not None
+    assert data["reactions"] is None
+
+
+def test_message_to_dict_reactions_skip_bad_counts_and_unknown_safely() -> None:
+    reactions = FakeMessageReactions(
+        [
+            FakeReactionCount(FakeReactionEmoji("❤️"), "3"),
+            FakeReactionCount(FakeReactionEmoji("🔥"), -1),
+            FakeReactionCount(object(), 5),
+        ]
+    )
+    msg = FakeMessage(reactions=reactions)
+
+    data = message_to_dict(msg)
+
+    assert data is not None
+    assert data["reactions"] == {
+        "counts": [{"type": "unknown", "count": 5}],
+        "total_count": 5,
+        "sanitized": True,
+    }
 
 
 def test_message_to_dict_handles_none() -> None:

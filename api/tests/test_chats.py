@@ -21,6 +21,9 @@ from tests.conftest import (
     FakeDialog,
     FakeMessage,
     FakeMessageEmpty,
+    FakeMessageReactions,
+    FakeReactionCount,
+    FakeReactionEmoji,
     FakeSentMessage,
     FakeTelethonClient,
     FakeUser,
@@ -205,6 +208,24 @@ def test_list_messages_returns_paginated_envelope() -> None:
     assert all(m["sanitized"] is True for m in body["data"])
 
 
+def test_list_messages_includes_reaction_counts() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    reactions = FakeMessageReactions(
+        [FakeReactionCount(FakeReactionEmoji("👍"), 3)]
+    )
+    manager = _manager(
+        entities={-100: chat},
+        messages=[FakeMessage(message_id=30, reactions=reactions)],
+    )
+    client = _client_with_manager(manager)
+    body = client.get("/chats/-100/messages").json()
+    assert body["data"][0]["reactions"] == {
+        "counts": [{"type": "emoji", "emoji": "👍", "count": 3}],
+        "total_count": 3,
+        "sanitized": True,
+    }
+
+
 def test_list_messages_empty_case() -> None:
     chat = FakeChat(chat_id=-100, title="Chat")
     client = _client_with_manager(_manager(entities={-100: chat}, messages=[]))
@@ -307,6 +328,20 @@ def test_get_message_returns_single_message() -> None:
     assert body["data"]["sanitized"] is True
 
 
+def test_get_message_includes_reaction_counts() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    reactions = FakeMessageReactions(
+        [FakeReactionCount(FakeReactionEmoji("🔥"), 2)]
+    )
+    messages = [FakeMessage(message_id=42, reactions=reactions)]
+    manager = _manager(entities={-100: chat}, messages=messages)
+    client = _client_with_manager(manager)
+    body = client.get("/chats/-100/messages/42").json()
+    assert body["data"]["reactions"]["counts"] == [
+        {"type": "emoji", "emoji": "🔥", "count": 2}
+    ]
+
+
 def test_get_message_missing_returns_404() -> None:
     chat = FakeChat(chat_id=-100, title="Chat")
     manager = _manager(entities={-100: chat}, messages=[])
@@ -379,6 +414,25 @@ def test_get_message_context_returns_surrounding_messages() -> None:
     # Oldest-first ordering, target centered, radius of 2 on each side.
     assert ids == [10, 11, 12, 13, 14]
     assert body["meta"]["radius"] == 2
+    assert data["target"]["reactions"] is None
+
+
+def test_get_message_context_includes_reaction_counts() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    reactions = FakeMessageReactions(
+        [FakeReactionCount(FakeReactionEmoji("❤️"), 1)]
+    )
+    messages = [
+        FakeMessage(message_id=13, message="m13"),
+        FakeMessage(message_id=12, message="m12", reactions=reactions),
+        FakeMessage(message_id=11, message="m11"),
+    ]
+    manager = _manager(entities={-100: chat}, messages=messages)
+    client = _client_with_manager(manager)
+    body = client.get(
+        "/chats/-100/messages/12/context", params={"radius": 1}
+    ).json()
+    assert body["data"]["target"]["reactions"]["total_count"] == 1
 
 
 def test_get_message_context_missing_target_returns_404() -> None:
@@ -947,3 +1001,12 @@ def test_send_message_response_has_201_in_openapi() -> None:
     post_op = spec["paths"]["/chats/{chat_ref}/messages"]["post"]
     # A send is a resource creation; advertise 201 so agents discover it.
     assert "201" in post_op["responses"]
+
+
+def test_message_summary_schema_documents_reactions() -> None:
+    spec = TestClient(create_app()).get("/openapi.json").json()
+    message_schema = spec["components"]["schemas"]["MessageSummary"]
+    assert "reactions" in message_schema["properties"]
+    reaction_schema = spec["components"]["schemas"]["MessageReactionsSummary"]
+    assert "counts" in reaction_schema["properties"]
+    assert "total_count" in reaction_schema["properties"]

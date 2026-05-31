@@ -312,7 +312,9 @@ session and map every Telethon/transport fault through `map_telegram_error`.
   `MessageSummary` objects. Paginated via `limit` (1-100, default 50) and
   `offset`; `offset` skips that many of the most recent messages
   (`add_offset`), and `meta.has_more` is computed by fetching one extra
-  message.
+  message. When Telegram provides reaction metadata, each message includes
+  aggregate per-reaction counts under `reactions.counts`, without reactor
+  identities.
 - `GET /chats/{chat_ref}/messages/search` searches a chat's messages for a
   required `q` text query, newest match first, with the same pagination.
 - `GET /chats/{chat_ref}/messages/{message_id}` inspects one message. A missing
@@ -368,8 +370,8 @@ Response models `ChatSummary`, `MessageSummary`, `MessageLink`, `ReadReceipt`,
 `SendMessageRequest` and `SetReactionRequest`, live in `api/app/models/`. The
 summary models use `extra="allow"` and act as OpenAPI documentation aids; the
 `normalize.py` serializers remain the single source of truth for the actual
-payload shape. The request models use `extra="forbid"` so unknown fields are
-rejected.
+payload shape, including read-only aggregate reaction counts. The request
+models use `extra="forbid"` so unknown fields are rejected.
 
 ## Contacts
 
@@ -628,6 +630,7 @@ minimum:
 - Usernames and bios/about text.
 - Filenames and document attributes.
 - Forwarded headers (origin name, post author).
+- Reaction emoji text.
 - Poll/question text and option labels.
 
 The serializers `user_to_dict`, `chat_to_dict`, `message_to_dict`,

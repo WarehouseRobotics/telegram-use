@@ -33,6 +33,54 @@ class ChatSummary(BaseModel):
     )
 
 
+class MessageReactionCount(BaseModel):
+    """Aggregate count for one reaction on a message."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(
+        ...,
+        description=(
+            "Reaction kind: 'emoji', 'custom_emoji', 'paid', or 'unknown'."
+        ),
+    )
+    emoji: str | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Sanitized emoji text for standard emoji reactions.",
+    )
+    custom_emoji_id: int | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Telegram document id for custom emoji reactions.",
+    )
+    count: int = Field(
+        ...,
+        ge=0,
+        description="Number of times this reaction appears on the message.",
+    )
+
+
+class MessageReactionsSummary(BaseModel):
+    """Aggregate reaction counts for a message, without reactor identities."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    counts: list[MessageReactionCount] = Field(
+        default_factory=list,
+        description="Per-reaction aggregate counts.",
+    )
+    total_count: int = Field(
+        default=0,
+        ge=0,
+        description="Sum of all included reaction counts.",
+    )
+    sanitized: bool = Field(
+        default=True,
+        description="Marks reaction text fields as sanitized untrusted data.",
+    )
+
+
 class MessageSummary(BaseModel):
     """A normalized Telegram message.
 
@@ -50,6 +98,13 @@ class MessageSummary(BaseModel):
     text: str | None = Field(
         default=None,
         description="Message body or media caption, sanitized; null when empty.",
+    )
+    reactions: MessageReactionsSummary | None = Field(
+        default=None,
+        description=(
+            "Aggregate message reaction counts, or null when Telegram did not "
+            "provide reaction metadata. Reactor identities are never included."
+        ),
     )
     sanitized: bool = Field(
         default=True,
