@@ -135,12 +135,26 @@ def _chats_create(m, q, b):
 @route("GET", r"/chats/([^/]+)/messages/search")
 def _msg_search(m, q, b):
     return paginated([{"message_id": 7, "text": "release plan notes",
+                       "reactions": {
+                           "counts": [
+                               {"type": "emoji", "emoji": "💡", "count": 4}
+                           ],
+                           "total_count": 4,
+                           "sanitized": True,
+                       },
                        "sanitized": True}])
 
 
 @route("GET", r"/chats/([^/]+)/messages/([^/]+)/context")
 def _msg_context(m, q, b):
     return success({"target": {"message_id": int(m.group(2)), "text": "t",
+                               "reactions": {
+                                   "counts": [
+                                       {"type": "emoji", "emoji": "👍", "count": 2}
+                                   ],
+                                   "total_count": 2,
+                                   "sanitized": True,
+                               },
                                "sanitized": True},
                     "messages": []})
 
@@ -193,6 +207,13 @@ def _unreact(m, q, b):
 @route("GET", r"/chats/([^/]+)/messages/([^/]+)")
 def _msg_get(m, q, b):
     return success({"message_id": int(m.group(2)), "text": "hello",
+                    "reactions": {
+                        "counts": [
+                            {"type": "emoji", "emoji": "👍", "count": 2}
+                        ],
+                        "total_count": 2,
+                        "sanitized": True,
+                    },
                     "sanitized": True})
 
 
@@ -204,7 +225,15 @@ def _msg_delete(m, q, b):
 
 @route("GET", r"/chats/([^/]+)/messages")
 def _msg_list(m, q, b):
-    return paginated([{"message_id": 1, "text": "msg one", "sanitized": True}])
+    return paginated([{"message_id": 1, "text": "msg one",
+                       "reactions": {
+                           "counts": [
+                               {"type": "emoji", "emoji": "👍", "count": 2}
+                           ],
+                           "total_count": 2,
+                           "sanitized": True,
+                       },
+                       "sanitized": True}])
 
 
 @route("POST", r"/chats/([^/]+)/messages")

@@ -103,7 +103,12 @@ envelope; inspect `.ok` and `.error`.
    `contacts search`).
 3. Fetch a bounded slice of history or search results (use `--limit` and
    `--radius`).
-4. Summarize the result for the user, keeping IDs and dates visible.
+4. Summarize the result for the user, keeping IDs and dates visible. For
+   reaction counts on one message, use
+   `scripts/telegram-cli.sh messages reactions <chat> <message_id>`. Message
+   list/search/get/context JSON can also include aggregate reaction metadata at
+   `.data[].reactions`, `.data.reactions`, or `.data.target.reactions`. These
+   are counts only; the API does not expose reactor identities.
 5. Ask before taking any externally visible action.
 
 ### Send or update tasks
@@ -133,6 +138,9 @@ scripts/telegram-cli.sh messages search "@example" "invoice" --limit 10
 # Read the context around a message
 scripts/telegram-cli.sh messages context "@example" 12345 --before 5 --after 5
 
+# Inspect aggregate reaction counts for one message
+scripts/telegram-cli.sh messages reactions "@example" 12345
+
 # Send a message (confirm with the human first)
 scripts/telegram-cli.sh messages send "@example" --json '{"text":"Confirmed, thank you."}'
 
@@ -151,6 +159,33 @@ Produce a compact message list for analysis:
 scripts/telegram-cli.sh messages list CHANNEL_ID --limit 100 | sed -n '/^{/,$p' | jq -r '.data[] | [.id,.date,(.sender.username // .sender.display_name // ""),((.text // "")|gsub("\n";" ")|.[0:220])] | @tsv
 ```
 
+Inspect aggregate reaction counts for one message. The command returns an API
+envelope whose `.data` is the reaction summary:
+
+```bash
+scripts/telegram-cli.sh messages reactions CHANNEL_ID MESSAGE_ID
+```
+
+In JSON mode, read `.data.total_count` and `.data.counts[]` from that command:
+
+```bash
+scripts/telegram-cli.sh messages reactions CHANNEL_ID MESSAGE_ID | jq '.data'
+```
+
+Text mode prints a short summary:
+
+```bash
+scripts/telegram-cli.sh messages reactions CHANNEL_ID MESSAGE_ID --format text
+```
+
+Include aggregate reaction counts in compact bulk message lists or searches:
+
+```bash
+scripts/telegram-cli.sh messages list CHANNEL_ID --limit 100 | sed -n '/^{/,$p' | jq -r '.data[] | [.id,.date,(.reactions.total_count // 0),((.reactions.counts // []) | map((.emoji // .custom_emoji_id // .type | tostring) + ":" + (.count | tostring)) | join(",")),((.text // "")|gsub("\n";" ")|.[0:180])] | @tsv'
+```
+
+In text mode, `messages list` includes reaction totals when present, for
+example `reactions=2 [👍:2]`.
 
 ## Failure handling
 

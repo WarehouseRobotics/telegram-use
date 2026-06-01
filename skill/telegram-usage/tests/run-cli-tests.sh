@@ -214,8 +214,13 @@ expect_json "chats invite-links create -> JSON" -- "$CLI" chats invite-links "@e
 
 expect_json "messages list -> JSON" -- "$CLI" messages list "@example"
 expect_json "messages get -> JSON" -- "$CLI" messages get "@example" 5
+expect_json "messages reactions -> JSON" -- "$CLI" messages reactions "@example" 5
+expect_json_field "messages reactions exposes total_count" "2" ".data.total_count" -- \
+  "$CLI" messages reactions "@example" 5
 expect_json "messages context -> JSON" -- "$CLI" messages context "@example" 5 --radius 3
 expect_json "messages search -> JSON" -- "$CLI" messages search "@example" "release plan"
+expect_json_field "messages search includes reaction metadata" "4" ".data[0].reactions.total_count" -- \
+  "$CLI" messages search "@example" "release plan"
 expect_json "messages send -> JSON" -- "$CLI" messages send "@example" --json '{"text":"hi"}'
 expect_json "messages reply -> JSON" -- "$CLI" messages reply "@example" 5 --json '{"text":"re"}'
 expect_json "messages delete -> JSON" -- "$CLI" messages delete "@example" 5
@@ -276,6 +281,22 @@ fi
 
 # text-mode success summary should still succeed (exit 0).
 expect_exit "text mode success exits 0" 0 -- "$CLI" chats list --format text
+expect_json_field "messages get includes reaction metadata" "2" ".data.reactions.total_count" -- \
+  "$CLI" messages get "@example" 5
+
+reaction_text="$("$CLI" messages list "@example" --format text 2>/dev/null)"
+if printf '%s' "$reaction_text" | grep -F "reactions=2" >/dev/null 2>&1; then
+  pass "text mode message list includes reaction total"
+else
+  fail "text mode message list reactions" "unexpected output: ${reaction_text}"
+fi
+
+search_text="$("$CLI" messages search "@example" "release plan" --format text 2>/dev/null)"
+if printf '%s' "$search_text" | grep -F "reactions=4" >/dev/null 2>&1; then
+  pass "text mode message search includes reaction total"
+else
+  fail "text mode message search reactions" "unexpected output: ${search_text}"
+fi
 
 # --- API key header support --------------------------------------------------
 kill "$MOCK_PID" >/dev/null 2>&1 || true

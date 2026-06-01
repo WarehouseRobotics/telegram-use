@@ -316,7 +316,9 @@ session and map every Telethon/transport fault through `map_telegram_error`.
   aggregate per-reaction counts under `reactions.counts`, without reactor
   identities.
 - `GET /chats/{chat_ref}/messages/search` searches a chat's messages for a
-  required `q` text query, newest match first, with the same pagination.
+  required `q` text query, newest match first, with the same pagination and
+  `MessageSummary` shape, including aggregate reaction counts when Telegram
+  provides them.
 - `GET /chats/{chat_ref}/messages/{message_id}` inspects one message. A missing
   message (`get_messages` returns `None`) **or a deleted message** (Telethon
   returns a `MessageEmpty` object, not `None`) yields

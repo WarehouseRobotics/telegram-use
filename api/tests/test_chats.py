@@ -295,6 +295,22 @@ def test_search_messages_filters_by_query() -> None:
     assert body["meta"]["count"] == 2
 
 
+def test_search_messages_includes_reaction_counts() -> None:
+    chat = FakeChat(chat_id=-100, title="Chat")
+    reactions = FakeMessageReactions(
+        [FakeReactionCount(FakeReactionEmoji("💡"), 4)]
+    )
+    messages = [FakeMessage(message_id=3, message="deploy", reactions=reactions)]
+    manager = _manager(entities={-100: chat}, messages=messages)
+    client = _client_with_manager(manager)
+    body = client.get(
+        "/chats/-100/messages/search", params={"q": "deploy"}
+    ).json()
+    assert body["data"][0]["reactions"]["counts"] == [
+        {"type": "emoji", "emoji": "💡", "count": 4}
+    ]
+
+
 def test_search_messages_empty_result() -> None:
     chat = FakeChat(chat_id=-100, title="Chat")
     messages = [FakeMessage(message_id=1, message="hello")]

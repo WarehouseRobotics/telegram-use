@@ -77,9 +77,9 @@ non-negative integers and are validated locally before any HTTP call. A literal
 - `chats list`, `chats get`, `chats create`, `chats join`, `chats leave`.
 - `chats members`, `chats invite`, `chats admins`, `chats bans`,
   `chats permissions`, `chats slow-mode`, `chats topics`, `chats invite-links`.
-- `messages list`, `messages get`, `messages context`, `messages search`,
-  `messages send`, `messages reply`, `messages delete`, `messages react`,
-  `messages unreact`, `messages read`, `messages link`.
+- `messages list`, `messages get`, `messages reactions`, `messages context`,
+  `messages search`, `messages send`, `messages reply`, `messages delete`,
+  `messages react`, `messages unreact`, `messages read`, `messages link`.
 - `contacts list`, `contacts search`, `contacts add`, `contacts delete`,
   `contacts block`, `contacts unblock`, `contacts chat`,
   `contacts recent-interactions`.
@@ -116,6 +116,13 @@ parseable JSON so callers can inspect `.ok` and `.error`. Text mode prints
 concise summaries for humans while keeping IDs visible, and routes API errors to
 stderr so stdout stays clean. A bare `2xx` with an empty body prints
 `{"ok":true}` in JSON mode.
+
+Message list, search, get, and context summaries include reaction totals when
+the API provides `.reactions.total_count`. `messages reactions <chat>
+<message_id>` is a read-only convenience command that fetches the message and
+returns only the aggregate reaction summary (`counts`, `total_count`,
+`sanitized`), never reactor identities. When a message has no reaction metadata,
+it returns an empty counts summary with `total_count: 0`.
 
 For agent use, JSON mode is the default. Agents should prefer IDs returned by
 the API over titles, names, or usernames when performing follow-up actions.

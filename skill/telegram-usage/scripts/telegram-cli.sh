@@ -131,6 +131,7 @@ RESOURCES AND ACTIONS
   messages
     messages list <chat> [--limit N]         recent messages
     messages get <chat> <message_id>         inspect one message
+    messages reactions <chat> <message_id>   inspect reaction counts
     messages context <chat> <message_id>     messages around a target
                        [--radius N]            (--before/--after are aliases
                                                 for --radius)
@@ -322,13 +323,27 @@ emit_response() {
 # format_text_success - concise human summary of a success envelope.
 format_text_success() {
   printf '%s' "$RESPONSE_BODY" | jq -r '
+    def reaction_label:
+      if .emoji != null then .emoji
+      elif .custom_emoji_id != null then ("custom:" + (.custom_emoji_id | tostring))
+      else .type
+      end;
+    def reaction_summary:
+      if (.reactions // null) == null then empty
+      elif ((.reactions.total_count // 0) | tonumber) == 0 then empty
+      else
+        " reactions=" + ((.reactions.total_count // 0) | tostring) +
+        (if ((.reactions.counts // []) | length) > 0 then
+          " [" + ((.reactions.counts // []) | map((reaction_label | tostring) + ":" + (.count | tostring)) | join(",")) + "]"
+        else "" end)
+      end;
     if (.data | type) == "array" then
       "ok (\(.data | length) item(s))",
       (.meta // {} | if (.limit != null) then "  page: limit=\(.limit) offset=\(.offset // 0) has_more=\(.has_more // false)" else empty end),
       (.data[] |
         "- " + ([ (.id // .message_id // .user_id // .chat_id // empty | tostring),
                   (.title // .display_name // .username // .name // .text // .action // empty) ]
-                | map(select(. != "" and . != null)) | join(" ")))
+                | map(select(. != "" and . != null)) | join(" ")) + reaction_summary)
     elif (.data | type) == "object" then
       "ok",
       (.data | to_entries[] | "  \(.key): \(.value | if type=="object" or type=="array" then tojson else tostring end)")
@@ -350,6 +365,43 @@ format_text_error() {
       (if (.details // {} | length) > 0 then "  details: \(.details | tojson)" else empty end)
     ' 2>/dev/null || printf '  %s\n' "$RESPONSE_BODY"
   } >&2
+}
+
+# emit_message_reactions - print only a message's aggregate reaction counts.
+emit_message_reactions() {
+  local chat_ref="$1" message_id="$2" ok
+
+  ok="$(printf '%s' "$RESPONSE_BODY" | jq -r 'if type=="object" and has("ok") then .ok else "unknown" end' 2>/dev/null || printf 'unknown')"
+  if [ "$ok" != "true" ]; then
+    emit_response
+  fi
+
+  if [ "$OUTPUT_FORMAT" = "json" ]; then
+    printf '%s' "$RESPONSE_BODY" | jq --arg chat_ref "$chat_ref" --arg message_id "$message_id" '
+      {
+        ok: true,
+        account: (.account // null),
+        data: (.data.reactions // {counts: [], total_count: 0, sanitized: true}),
+        meta: {
+          chat_ref: $chat_ref,
+          message_id: ($message_id | tonumber? // $message_id)
+        }
+      }
+    ' 2>/dev/null || printf '%s\n' "$RESPONSE_BODY"
+  else
+    printf '%s' "$RESPONSE_BODY" | jq -r '
+      (.data.reactions // {counts: [], total_count: 0}) as $r |
+      "ok",
+      "  total_count: \($r.total_count // 0)",
+      (($r.counts // [])[]? |
+        "  - " +
+        (if .emoji != null then .emoji
+         elif .custom_emoji_id != null then "custom:" + (.custom_emoji_id | tostring)
+         else .type end) +
+        ": " + (.count | tostring))
+    ' 2>/dev/null || printf '%s\n' "$RESPONSE_BODY"
+  fi
+  exit "$EX_OK"
 }
 
 # -----------------------------------------------------------------------------
@@ -658,6 +710,12 @@ cmd_messages() {
       enc="$(urlencode "$chat")"
       api_request GET "/chats/${enc}/messages/$(urlencode "$arg3")?$(build_query)"
       emit_response ;;
+    reactions)
+      require_positional "chat" "$chat"
+      require_positional "message_id" "$arg3"
+      enc="$(urlencode "$chat")"
+      api_request GET "/chats/${enc}/messages/$(urlencode "$arg3")?$(build_query)"
+      emit_message_reactions "$chat" "$arg3" ;;
     context)
       require_positional "chat" "$chat"
       require_positional "message_id" "$arg3"
@@ -723,7 +781,7 @@ cmd_messages() {
       enc="$(urlencode "$chat")"
       api_request GET "/chats/${enc}/messages/$(urlencode "$arg3")/link?$(build_query)"
       emit_response ;;
-    "") usage_error "messages requires an action (list|get|context|search|send|reply|delete|react|unreact|read|link)" ;;
+    "") usage_error "messages requires an action (list|get|reactions|context|search|send|reply|delete|react|unreact|read|link)" ;;
     *)  usage_error "unknown messages action: $action" ;;
   esac
 }
